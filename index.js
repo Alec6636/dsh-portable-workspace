@@ -700,6 +700,13 @@ async function collectState(ctx, settings) {
   // and catches instances whose pid was never written to runtime.json.
   const leftovers = await listPortableProcesses()
   const pendingUpgrade = await upgradePending()
+  // Informational only. The old "close instances before upgrading" warning was
+  // removed (the user verified upgrading works without closing them); this list
+  // just names the workspaces that currently have a live portable instance.
+  const runningInstances = live
+    .flatMap((volume) => volume.workspaces)
+    .filter((item) => item.running === true)
+    .map((item) => item.name)
 
   return {
     ok: true,
@@ -707,6 +714,7 @@ async function collectState(ctx, settings) {
     dshVersion: dshVersion ?? '',
     leftoverCount: leftovers.length,
     upgradePending: pendingUpgrade,
+    runningInstances,
     installation: installation === undefined
       ? undefined
       : {
@@ -1149,7 +1157,11 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       // own executables. The roots index only holds paths; "重新扫描" rebuilds
       // it from the marker files on the volumes after the upgrade.
       const rootsCleared = await clearIndex().then(() => true).catch(() => false)
-      sendJson(res, 200, { ok: true, killed, rootsCleared })
+      // Stopping all instances is also a good moment to sweep stale auth
+      // cookies that can pile up across the many local ports used so far.
+      // This is a best-effort, exception-proof sweep; it never blocks stop-all.
+      const cookiePruneStop = await forcePruneAuthCookies(req, res, settings)
+      sendJson(res, 200, { ok: true, killed, rootsCleared, cookiePrune: cookiePruneStop })
       return { handled: true }
     }
 
@@ -1907,11 +1919,8 @@ function describeState(state) {
   for (const entry of state.offline) {
     lines.push(`离线盘 ${entry.root}（${entry.reason}）`)
   }
-  if (state.leftoverCount > 0) {
-    lines.push(`⚠ 还有 ${state.leftoverCount} 个残留便携实例正锁住安装文件，升级前请执行 stop-all 并完全退出主程序。`)
-  }
-  if (state.upgradePending === true) {
-    lines.push('⚠ 检测到待安装的 DeepSeek Harness 升级，升级前请执行 stop-all（关闭全部便携实例）并完全退出主程序。')
+  if ((state.runningInstances ?? []).length > 0) {
+    lines.push(`当前有 ${state.runningInstances.length} 个便携实例在运行中：${state.runningInstances.join('、')}`)
   }
   return lines.join('\n')
 }

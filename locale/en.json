@@ -113,9 +113,8 @@
     "stopAll": "Stop all portable instances",
     "stopAllWorking": "Stopping…",
     "stopAllDone": "Stopped {count} portable instance(s)",
-    "leftover": "{count} leftover portable instance(s) are still running and may lock upgrade files",
-    "upgradeTitle": "Before upgrading DeepSeek Harness",
-    "upgradeBody": "A pending upgrade or leftover portable instance was detected. Before upgrading, click \"Stop all portable instances\", then fully quit the main app (including the main window) and retry the upgrade; otherwise the installer files stay locked."
+    "stopAllCookiePruned": "also cleared stale auth cookies",
+    "runningInstances": "{count} portable instance(s) currently running: {names}"
   },
   "error": {
     "network": "Cannot reach the DSH host. Check the page connection and try again.",

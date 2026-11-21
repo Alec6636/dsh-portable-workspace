@@ -113,9 +113,8 @@
     "stopAll": "关闭全部便携实例",
     "stopAllWorking": "正在关闭…",
     "stopAllDone": "已关闭 {count} 个便携实例",
-    "leftover": "还有 {count} 个残留便携实例在运行，可能锁住升级文件",
-    "upgradeTitle": "升级 DeepSeek Harness 前",
-    "upgradeBody": "检测到待安装的升级或残留的便携实例。升级前请点「关闭全部便携实例」，然后完全退出主程序（含主窗口），再重试升级；否则安装文件会被占用。"
+    "stopAllCookiePruned": "已顺带清理过期失效 Cookie",
+    "runningInstances": "当前有 {count} 个便携实例在运行中：{names}"
   },
   "error": {
     "network": "无法连接 DSH 主机，请确认页面与主机的连接正常后重试。",

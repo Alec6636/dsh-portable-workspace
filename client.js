@@ -146,9 +146,8 @@ window.__ModuleLoader__.load({
       'panel.stopAll': '关闭全部便携实例',
       'panel.stopAllWorking': '正在关闭…',
       'panel.stopAllDone': '已关闭 {count} 个便携实例',
-      'panel.leftover': '还有 {count} 个残留便携实例在运行，可能锁住升级文件',
-      'panel.upgradeTitle': '升级 DeepSeek Harness 前',
-      'panel.upgradeBody': '检测到待安装的升级或残留的便携实例。升级前请点「关闭全部便携实例」，然后完全退出主程序（含主窗口），再重试升级；否则安装文件会被占用。',
+      'panel.stopAllCookiePruned': '已顺带清理过期失效 Cookie',
+      'panel.runningInstances': '当前有 {count} 个便携实例在运行中：{names}',
       'panel.rename': '重命名',
       'panel.renameTitle': '修改工作区名称',
       'panel.renamed': '名称已修改',
@@ -335,9 +334,8 @@ window.__ModuleLoader__.load({
       'panel.stopAll': 'Stop all portable instances',
       'panel.stopAllWorking': 'Stopping…',
       'panel.stopAllDone': 'Stopped {count} portable instance(s)',
-      'panel.leftover': '{count} leftover portable instance(s) are still running and may lock upgrade files',
-      'panel.upgradeTitle': 'Before upgrading DeepSeek Harness',
-      'panel.upgradeBody': 'A pending upgrade or leftover portable instance was detected. Before upgrading, click "Stop all portable instances", then fully quit the main app (including the main window) and retry the upgrade; otherwise the installer files stay locked.',
+      'panel.stopAllCookiePruned': 'also cleared stale auth cookies',
+      'panel.runningInstances': '{count} portable instance(s) currently running: {names}',
       'panel.rename': 'Rename',
       'panel.renameTitle': 'Rename workspace',
       'panel.renamed': 'Name updated',
@@ -1234,7 +1232,11 @@ window.__ModuleLoader__.load({
         async () => {
           const result = await run('stop-all', () => request('/stop-all', {}))
           if (result !== undefined) {
-            setNotice(tRef.current('panel.stopAllDone', { count: result.killed ?? 0 }))
+            let message = tRef.current('panel.stopAllDone', { count: result.killed ?? 0 })
+            if (result.cookiePrune?.ok === true) {
+              message += ' · ' + tRef.current('panel.stopAllCookiePruned')
+            }
+            setNotice(message)
             await load(false)
           }
         },
@@ -1466,7 +1468,7 @@ window.__ModuleLoader__.load({
         },
         heading,
         toolbar,
-        data !== null && (data.upgradePending === true || (data.leftoverCount ?? 0) > 0)
+        data !== null && (data.runningInstances ?? []).length > 0
           ? h(
               'div',
               {
@@ -1475,17 +1477,20 @@ window.__ModuleLoader__.load({
                   flexDirection: 'column',
                   gap: 4,
                   padding: '10px 12px',
-                  border: `0.5px solid ${T.warn}`,
+                  border: `0.5px solid ${T.borderL1}`,
                   borderRadius: T.radius,
                   background: T.bgLayer2,
                   fontSize: 12,
                 },
               },
-              h('div', { style: { fontWeight: 600, color: T.warn } }, t('panel.upgradeTitle')),
-              (data.leftoverCount ?? 0) > 0
-                ? h('div', { style: { color: T.labelSecondary } }, t('panel.leftover', { count: data.leftoverCount }))
-                : null,
-              h('div', { style: { color: T.labelSecondary } }, t('panel.upgradeBody')),
+              h(
+                'div',
+                { style: { color: T.labelSecondary } },
+                t('panel.runningInstances', {
+                  count: (data.runningInstances ?? []).length,
+                  names: (data.runningInstances ?? []).join('、'),
+                }),
+              ),
             )
           : null,
         error === '' ? null : h('div', { style: { color: T.error, fontSize: 12 } }, error),

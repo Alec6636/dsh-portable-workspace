@@ -2,8 +2,8 @@ LICENSE
 README.md
 client.js
 cordis.patch.yml
-docs/images/01-首次打开-空面板.jpg
-docs/images/02-初始化成功.jpg
+docs/images/01-首次打开-空面板.png
+docs/images/02-初始化成功.png
 docs/images/03-打开工作区-密码验证.png
 docs/images/04-缺少插件对话框.png
 docs/images/05-新版面板与添加插件.png
@@ -34,3 +34,4 @@ scripts/launch-test.mjs
 scripts/set-plugins.mjs
 scripts/smoke.mjs
 scripts/verify2.mjs
+docs/images/10-展示-打开工作区后的浏览器界面.png
