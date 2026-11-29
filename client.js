@@ -1125,10 +1125,21 @@ window.__ModuleLoader__.load({
             if (result.stage === 'port-busy' || result.stage === 'port-invalid') {
               // The port box keeps its own error line: report the reason back to
               // it instead of painting the panel-level error strip behind the
-              // dialog. A plain open (no port change) still needs the strip.
+              // dialog.
               if (portChange !== undefined) return result
-              setError(serverText(result.message ?? '', tRef.current) || tRef.current('error.unknown'))
-              return
+              // A plain open whose SAVED port is taken: open the launch dialog
+              // anyway with the saved number pre-filled and the reason under it,
+              // so the fix is one edit away instead of hidden behind a strip.
+              setDialog({
+                kind: 'launched',
+                volume,
+                workspace,
+                url: '',
+                port: Number.isInteger(result.port) ? result.port : (workspace.port ?? null),
+                portError: serverText(result.message ?? '', tRef.current) || tRef.current('panel.portBusy'),
+                password: password ?? '',
+              })
+              return result
             }
             setError(serverText(result.message ?? '', tRef.current) || tRef.current('error.unknown'))
             return
@@ -1728,6 +1739,7 @@ window.__ModuleLoader__.load({
                     workspace: dialog.workspace,
                     url: dialog.url,
                     port: dialog.port ?? null,
+                    portError: dialog.portError ?? '',
                     pending: dialog.pending === true,
                     onClose: () => setDialog(null),
                     onRetry: async () => {
@@ -2042,13 +2054,13 @@ window.__ModuleLoader__.load({
     }
 
     /** The URL of a freshly launched portable instance, plus its pinned port. */
-    function LaunchedDialog({ t, workspace, url, port, pending, onClose, onRetry, onChangePort }) {
+    function LaunchedDialog({ t, workspace, url, port, portError: initialPortError, pending, onClose, onRetry, onChangePort }) {
       const [copied, setCopied] = React.useState(false)
       // The box mirrors the saved port; an empty box means "auto-assign", and
       // nothing is persisted for that case (same as before this feature).
       const [portText, setPortText] = React.useState(port == null ? '' : String(port))
       const [busyPort, setBusyPort] = React.useState(false)
-      const [portError, setPortError] = React.useState('')
+      const [portError, setPortError] = React.useState(initialPortError ?? '')
       const [portNotice, setPortNotice] = React.useState('')
       const copy = async () => {
         try {

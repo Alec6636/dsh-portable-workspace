@@ -908,16 +908,20 @@ export async function resolvePortPin({ root, id, applyPort, port, host, alreadyR
   // A port is only applied by a fresh launch, so "更换端口" on a live instance
   // means "restart it" — unless it already sits on that exact port.
   const restart = applyPort === true && alreadyRunning === true && pinned !== runningPort
-  if (applyPort === true && pinned !== null) {
-    // Check before touching anything: a busy port must not kill the instance
-    // the user is working in, and must not overwrite the saved value.
+  // BOTH paths need this check, not just a typed port. A saved port that some
+  // other process grabbed would otherwise be handed to the child, whose bind
+  // fails, so no URL ever appears and the panel sits on "still starting". And
+  // a typed port must not kill the instance the user is working in.
+  if (pinned !== null) {
     const heldByUs = alreadyRunning === true && runningPort === pinned
     if (!heldByUs && !(await portAvailable(pinned, host ?? '127.0.0.1'))) {
       return {
         ok: false,
         stage: 'port-busy',
         code: 'port-busy',
-        message: '端口被占用，请更换端口。',
+        // A typed port says "change the port"; a saved one says why the open
+        // stopped, because the user did not type anything this time.
+        message: applyPort === true ? '端口被占用，请更换端口。' : '上次用的端口被占用了，请更换其它端口。',
         port: pinned,
         url: runningUrl ?? '',
       }
