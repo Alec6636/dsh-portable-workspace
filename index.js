@@ -27,6 +27,7 @@ import { appendLog, ensureDir, exists, isDirectory, readJson, readTextFrom, writ
 import {
   buildLaunchPlan,
   extractUrl,
+  portAvailable,
   probeUrl,
   recordLaunch,
   resolveInstallation,
@@ -324,6 +325,45 @@ let lastCookiePrune
  */
 function launchStageCreatesNewPort(stage) {
   return stage === 'launched' || stage === 'launching'
+}
+
+/**
+ * The TCP port of a portable instance URL, or `undefined` when it has none.
+ *
+ * Used to answer "is the user asking for a different port than the one this
+ * running instance holds?" without string-comparing whole URLs (the token in
+ * every URL is different, the port is the part that matters here).
+ */
+function portOfUrl(url) {
+  if (typeof url !== 'string' || url === '') return undefined
+  try {
+    const parsed = new URL(url)
+    const port = Number(parsed.port)
+    return Number.isInteger(port) && port > 0 ? port : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read a pinned-port request out of a request body.
+ *
+ * `''` (or a missing field) means "auto-assign": the current behaviour, where
+ * the OS picks a free port on every launch and nothing is remembered.
+ *
+ * @returns `{ ok: true, port }` with `port` null when clearing, or
+ *   `{ ok: false, message }` when the value is not a usable TCP port.
+ */
+function requestedPort(body) {
+  const raw = body?.port
+  if (raw === undefined || raw === null || raw === '') return { ok: true, port: null }
+  const text = String(raw).trim()
+  if (text === '') return { ok: true, port: null }
+  const port = Number(text)
+  if (!Number.isInteger(port) || port < 1024 || port > 65_535) {
+    return { ok: false, message: '端口必须是 1024–65535 之间的整数。' }
+  }
+  return { ok: true, port }
 }
 
 /** Run one forced, exception-proof sweep and remember its summary. */
@@ -651,6 +691,8 @@ async function collectState(ctx, settings) {
         notes: item.manifest.notes ?? '',
         passwordProtected: item.manifest.password != null,
         passwordHint: item.manifest.passwordHint ?? '',
+        // Pinned port of this workspace (null = auto-assign on every launch).
+        port: item.manifest.port ?? null,
         hasRecovery: item.manifest.recovery != null,
         plugins: item.manifest.plugins ?? [],
         origin: item.manifest.origin,
@@ -771,6 +813,8 @@ async function prepareOpen(ctx, settings, { root, id, password }) {
     installation: undefined,
     alreadyRunning: false,
     url: '',
+    // Pinned listening port (null = let the OS pick one on every launch).
+    port: manifest.port ?? null,
   }
 
   // A workspace already unlocked in this Host session does not ask again:
@@ -841,14 +885,76 @@ async function prepareOpen(ctx, settings, { root, id, password }) {
  *
  * @returns `{ ok, url, pid, logPath, starter }`.
  */
-async function launchWorkspace(ctx, settings, { root, id, password, host, skipMissingPlugins }) {
+/**
+ * Decide which port a launch must use, and persist a newly typed one.
+ *
+ * `applyPort` is set only by the dialog's "更换端口" button; its `port` is the
+ * number the user typed, or `null` when the box was emptied (= back to
+ * auto-assign). A plain open passes `applyPort: false`, which keeps whatever
+ * pin the workspace already saved.
+ *
+ * Only a port the user typed is ever written to the manifest: an OS-assigned
+ * port stays ephemeral, exactly as before this feature existed.
+ *
+ * @returns `{ ok, port, applyPort, restart }` or `{ ok: false, stage, message }`.
+ */
+export async function resolvePortPin({ root, id, applyPort, port, host, alreadyRunning, runningUrl }) {
+  const found = await readWorkspace(root, id)
+  if (found === undefined) return { ok: false, stage: 'not-found', message: `找不到工作区：${id}` }
+  const pinned = applyPort === true
+    ? (Number.isInteger(port) && port > 0 ? port : null)
+    : (found.manifest.port ?? null)
+  const runningPort = portOfUrl(runningUrl)
+  // A port is only applied by a fresh launch, so "更换端口" on a live instance
+  // means "restart it" — unless it already sits on that exact port.
+  const restart = applyPort === true && alreadyRunning === true && pinned !== runningPort
+  if (applyPort === true && pinned !== null) {
+    // Check before touching anything: a busy port must not kill the instance
+    // the user is working in, and must not overwrite the saved value.
+    const heldByUs = alreadyRunning === true && runningPort === pinned
+    if (!heldByUs && !(await portAvailable(pinned, host ?? '127.0.0.1'))) {
+      return {
+        ok: false,
+        stage: 'port-busy',
+        code: 'port-busy',
+        message: '端口被占用，请更换端口。',
+        port: pinned,
+        url: runningUrl ?? '',
+      }
+    }
+  }
+  if (applyPort === true) await updateWorkspace(root, id, { port: pinned }).catch(() => undefined)
+  return { ok: true, port: pinned, applyPort: applyPort === true, restart }
+}
+
+async function launchWorkspace(ctx, settings, { root, id, password, host, skipMissingPlugins, port, applyPort }) {
   const prepared = await prepareOpen(ctx, settings, { root, id, password })
   if (prepared.ok !== true) return prepared
-  if (prepared.alreadyRunning === true) {
+  const pin = await resolvePortPin({
+    root,
+    id,
+    applyPort,
+    port,
+    host,
+    alreadyRunning: prepared.alreadyRunning === true,
+    runningUrl: prepared.url,
+  })
+  if (pin.ok !== true) return { ...prepared, ...pin, ok: false }
+  const pinned = pin.port
+  if (prepared.alreadyRunning === true && pin.restart !== true) {
     // Password was accepted (or the workspace is already unlocked in this
     // session): record the unlock against the live instance URL.
     markUnlocked(root, id, prepared.url)
-    return { ...prepared, stage: 'running', message: '这个工作区已经在运行。' }
+    return {
+      ...prepared,
+      stage: 'running',
+      port: portOfUrl(prepared.url) ?? pinned ?? null,
+      message: '这个工作区已经在运行。',
+    }
+  }
+  if (pin.restart === true) {
+    const running = await readWorkspace(root, id)
+    if (running !== undefined) await stopWorkspaceInstances(running.paths).catch(() => 0)
   }
   // Surface the dialog for any gap (required / optional) or compatibility
   // conflict unless the user explicitly chose "open anyway". Required gaps are
@@ -883,7 +989,9 @@ async function launchWorkspace(ctx, settings, { root, id, password, host, skipMi
     paths,
     installation,
     patchPath: paths.patchPath,
-    port: 0,
+    // A saved port makes the URL stable across launches; without one the OS
+    // still picks a random free port on every start (the original behaviour).
+    port: pinned ?? 0,
     host,
   })
   await ensureDir(paths.logsDir)
@@ -913,6 +1021,7 @@ async function launchWorkspace(ctx, settings, { root, id, password, host, skipMi
     return {
       ...prepared,
       ok: true,
+      alreadyRunning: false,
       stage: 'launching',
       pid: started.pid ?? null,
       logPath: started.logPath,
@@ -924,6 +1033,7 @@ async function launchWorkspace(ctx, settings, { root, id, password, host, skipMi
     ok: true,
     stage: 'launched',
     url,
+    port: portOfUrl(url) ?? pinned ?? null,
     pid: started.pid ?? null,
     logPath: started.logPath,
     starter: join(paths.launchDir, 'start-portable.cmd'),
@@ -1222,6 +1332,15 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
     case '/open': {
       const root = requireField(body, 'root')
       const id = requireField(body, 'id')
+      const host = optionalField(body, 'host')
+      // The panel sends `port` only when the user pressed "更换端口". A plain
+      // open reuses the workspace's saved port (if any) without touching it.
+      const wantsPort = Object.prototype.hasOwnProperty.call(body, 'port')
+      const parsed = wantsPort ? requestedPort(body) : { ok: true, port: null }
+      if (parsed.ok !== true) {
+        sendJson(res, 400, { ok: false, stage: 'port-invalid', code: 'port-invalid', message: parsed.message })
+        return { handled: true }
+      }
       // `opts.launchResult` is a TEST-ONLY injection seam: when present it
       // stands in for the real detached launch so the new-port gating can be
       // verified end-to-end. Production paths always use launchWorkspace().
@@ -1231,7 +1350,10 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
           root,
           id,
           password: optionalField(body, 'password') ?? '',
-          host: optionalField(body, 'host'),
+          host,
+          // `null` from an emptied box means "auto-assign from now on".
+          applyPort: wantsPort,
+          port: parsed.port,
           skipMissingPlugins: body.skipMissingPlugins === true,
         })
       // A fresh instance was spawned with `--port 0`, i.e. a brand-new
@@ -2089,4 +2211,6 @@ export {
   forcePruneAuthCookies,
   resetAuthPruneBootState,
   launchStageCreatesNewPort,
+  portOfUrl,
+  requestedPort,
 }

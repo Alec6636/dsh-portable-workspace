@@ -92,6 +92,14 @@ window.__ModuleLoader__.load({
       'panel.openInstance': '在新窗口打开',
       'panel.retry': '重试',
       'panel.dismiss': '关闭',
+      'panel.fixedPort': '固定端口',
+      'panel.fixedPortPlaceholder': '留空则每次自动分配',
+      'panel.changePort': '更换端口',
+      'panel.changingPort': '正在更换端口…',
+      'panel.portBusy': '端口被占用，请更换端口。',
+      'panel.portInvalid': '端口必须是 1024–65535 之间的整数。',
+      'panel.portSaved': '已保存，下次打开继续用这个端口。',
+      'panel.portAuto': '当前为自动分配端口，重启后可能变化。',
       'panel.optional': '可选',
       'panel.required': '必需',
       'panel.noPlugins': '这个工作区没有声明插件依赖。',
@@ -280,6 +288,14 @@ window.__ModuleLoader__.load({
       'panel.openInstance': 'Open in a new window',
       'panel.retry': 'Retry',
       'panel.dismiss': 'Dismiss',
+      'panel.fixedPort': 'Fixed port',
+      'panel.fixedPortPlaceholder': 'Leave empty to auto-assign',
+      'panel.changePort': 'Change port',
+      'panel.changingPort': 'Changing port…',
+      'panel.portBusy': 'This port is already in use. Pick another port.',
+      'panel.portInvalid': 'The port must be an integer between 1024 and 65535.',
+      'panel.portSaved': 'Saved — this port will be reused next time.',
+      'panel.portAuto': 'Port is auto-assigned and may change after a restart.',
       'panel.optional': 'optional',
       'panel.required': 'required',
       'panel.noPlugins': 'This workspace declares no plugin dependencies.',
@@ -1073,17 +1089,21 @@ window.__ModuleLoader__.load({
        * plugin dialog. Keep the password with the dialog state: after an install
        * the workspace is re-opened automatically, and replaying an empty
        * password would make the Host ask for it a second time.
+       *
+       * `portChange` is `{ port }` for the "更换端口" button: `port` is a number,
+       * or `null` to go back to auto-assign. Omitted on a plain open, so the
+       * Host keeps whatever port the workspace already saved.
        */
       const openWorkspace = React.useCallback(
-        async (volume, workspace, password, skipMissingPlugins) => {
-          const result = await run('open', () =>
-            request('/open', {
-              root: volume.root,
-              id: workspace.id,
-              password: password ?? '',
-              skipMissingPlugins: skipMissingPlugins === true,
-            }),
-          )
+        async (volume, workspace, password, skipMissingPlugins, portChange) => {
+          const payload = {
+            root: volume.root,
+            id: workspace.id,
+            password: password ?? '',
+            skipMissingPlugins: skipMissingPlugins === true,
+          }
+          if (portChange !== undefined) payload.port = portChange.port
+          const result = await run('open', () => request('/open', payload))
           if (result === undefined) return
           if (result.ok !== true) {
             if (result.stage === 'password') {
@@ -1102,16 +1122,25 @@ window.__ModuleLoader__.load({
               })
               return
             }
+            if (result.stage === 'port-busy' || result.stage === 'port-invalid') {
+              // The port box keeps its own error line: report the reason back to
+              // it instead of painting the panel-level error strip behind the
+              // dialog. A plain open (no port change) still needs the strip.
+              if (portChange !== undefined) return result
+              setError(serverText(result.message ?? '', tRef.current) || tRef.current('error.unknown'))
+              return
+            }
             setError(serverText(result.message ?? '', tRef.current) || tRef.current('error.unknown'))
             return
           }
           if (result.stage === 'launched' || result.stage === 'running') {
-            setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', password: password ?? '' })
+            setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', port: result.port ?? null, password: password ?? '' })
           } else {
             setNotice(serverText(result.message ?? '', tRef.current))
-            setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', pending: true, password: password ?? '' })
+            setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', port: result.port ?? null, pending: true, password: password ?? '' })
           }
           await load(false)
+          return result
         },
         [run, load],
       )
@@ -1124,7 +1153,7 @@ window.__ModuleLoader__.load({
       const beginOpen = React.useCallback(
         (volume, workspace) => {
           if (workspace.running === true && workspace.unlocked === true) {
-            setDialog({ kind: 'launched', volume, workspace, url: workspace.url ?? '', password: '' })
+            setDialog({ kind: 'launched', volume, workspace, url: workspace.url ?? '', port: workspace.port ?? null, password: '' })
             return
           }
           if (workspace.passwordProtected === true) {
@@ -1698,12 +1727,18 @@ window.__ModuleLoader__.load({
                     t,
                     workspace: dialog.workspace,
                     url: dialog.url,
+                    port: dialog.port ?? null,
                     pending: dialog.pending === true,
                     onClose: () => setDialog(null),
                     onRetry: async () => {
                       const current = dialog
                       setDialog(null)
                       await openWorkspace(current.volume, current.workspace, current.password ?? '')
+                    },
+                    onChangePort: async (nextPort) => {
+                      const current = dialog
+                      const result = await openWorkspace(current.volume, current.workspace, current.password ?? '', false, { port: nextPort })
+                      return result
                     },
                   })
                 : dialog.kind === 'delete'
@@ -2006,9 +2041,15 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The URL of a freshly launched portable instance. */
-    function LaunchedDialog({ t, workspace, url, pending, onClose, onRetry }) {
+    /** The URL of a freshly launched portable instance, plus its pinned port. */
+    function LaunchedDialog({ t, workspace, url, port, pending, onClose, onRetry, onChangePort }) {
       const [copied, setCopied] = React.useState(false)
+      // The box mirrors the saved port; an empty box means "auto-assign", and
+      // nothing is persisted for that case (same as before this feature).
+      const [portText, setPortText] = React.useState(port == null ? '' : String(port))
+      const [busyPort, setBusyPort] = React.useState(false)
+      const [portError, setPortError] = React.useState('')
+      const [portNotice, setPortNotice] = React.useState('')
       const copy = async () => {
         try {
           await navigator.clipboard.writeText(url)
@@ -2018,6 +2059,84 @@ window.__ModuleLoader__.load({
           setCopied(false)
         }
       }
+      const submitPort = async () => {
+        if (busyPort === true) return
+        const text = String(portText ?? '').trim()
+        let next = null
+        if (text !== '') {
+          if (!/^\d+$/.test(text) || Number(text) < 1024 || Number(text) > 65535) {
+            setPortError(t('panel.portInvalid'))
+            setPortNotice('')
+            return
+          }
+          next = Number(text)
+        }
+        setBusyPort(true)
+        setPortError('')
+        setPortNotice('')
+        try {
+          const result = await onChangePort(next)
+          if (result !== undefined && result.ok === true) {
+            setPortText(next == null ? '' : String(next))
+            setPortNotice(next == null ? t('panel.portAuto') : t('panel.portSaved'))
+          } else {
+            // The Host names the exact reason ("端口被占用，请更换端口。"),
+            // so show its text and let the user fix the number in place.
+            setPortError(serverText(result?.message ?? '', t) || t('panel.portBusy'))
+          }
+        } finally {
+          setBusyPort(false)
+        }
+      }
+      const portRow = h(
+        'div',
+        { style: { marginTop: 14 } },
+        h('div', { style: { fontSize: 12, color: T.labelSecondary, marginBottom: 4 } }, t('panel.fixedPort')),
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('input', {
+            type: 'text',
+            inputMode: 'numeric',
+            value: portText,
+            placeholder: t('panel.fixedPortPlaceholder'),
+            'aria-label': t('panel.fixedPort'),
+            disabled: busyPort === true,
+            onChange: (event) => {
+              setPortText(event.target.value)
+              setPortError('')
+              setPortNotice('')
+            },
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') void submitPort()
+            },
+            style: {
+              flex: 1,
+              minWidth: 0,
+              height: 30,
+              boxSizing: 'border-box',
+              padding: '0 10px',
+              border: `0.5px solid ${portError === '' ? T.border : T.error}`,
+              borderRadius: T.radius,
+              background: T.bgBase,
+              color: T.labelPrimary,
+              font: `13px/20px ${T.font}`,
+              outline: 'none',
+            },
+          }),
+          h(
+            Button,
+            { kind: 'primary', onClick: () => void submitPort() },
+            busyPort === true ? t('panel.changingPort') : t('panel.changePort'),
+          ),
+        ),
+        portError === ''
+          ? null
+          : h('div', { style: { marginTop: 6, fontSize: 12, color: T.error } }, portError),
+        portNotice === ''
+          ? null
+          : h('div', { style: { marginTop: 6, fontSize: 12, color: T.success } }, portNotice),
+      )
       return h(
         Modal,
         {
@@ -2069,6 +2188,7 @@ window.__ModuleLoader__.load({
           },
           pending ? t('panel.opening') : url,
         ),
+        portRow,
       )
     }
 
