@@ -49,6 +49,7 @@
     "starter": "Write launcher script",
     "free": "free",
     "dshVersion": "DSH version",
+    "pluginVersion": "Plugin version",
     "unknownVersion": "unknown",
     "initRoot": "Initialize this drive",
     "rootPath": "Portable root path",

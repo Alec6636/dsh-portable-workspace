@@ -80,6 +80,7 @@ window.__ModuleLoader__.load({
       'panel.starter': '生成启动脚本',
       'panel.free': '可用',
       'panel.dshVersion': 'DSH 版本',
+      'panel.pluginVersion': '插件版本',
       'panel.unknownVersion': '未知',
       'panel.initRoot': '初始化这块盘',
       'panel.rootPath': '移动工作区根目录',
@@ -276,6 +277,7 @@ window.__ModuleLoader__.load({
       'panel.starter': 'Write launcher script',
       'panel.free': 'free',
       'panel.dshVersion': 'DSH version',
+      'panel.pluginVersion': 'Plugin version',
       'panel.unknownVersion': 'unknown',
       'panel.initRoot': 'Initialize this drive',
       'panel.rootPath': 'Portable root path',
@@ -1297,12 +1299,22 @@ window.__ModuleLoader__.load({
         h(Button, { onClick: () => setShowCreate(true), kind: 'primary' }, t('panel.createInstance')),
         h(Button, { onClick: () => setShowInit(true) }, t('panel.initRoot')),
         h(Button, { onClick: () => void stopAll(), disabled: busy !== '' }, busy === 'stop-all' ? t('panel.stopAllWorking') : t('panel.stopAll')),
-        data === null || data.dshVersion === '' || data.dshVersion === undefined
+        data === null
           ? null
           : h(
               'span',
               { style: { marginLeft: 'auto', fontSize: 11, color: T.labelTertiary } },
-              `${t('panel.dshVersion')} ${data.dshVersion}`,
+              // Which host build and which copy of THIS bundle are running.
+              // Printing both is the fastest way to tell a stale in-memory
+              // load (panel still on the previous version) from a regression.
+              [
+                data.dshVersion === '' || data.dshVersion === undefined
+                  ? null
+                  : `${t('panel.dshVersion')} ${data.dshVersion}`,
+                data.pluginVersion === '' || data.pluginVersion === undefined
+                  ? null
+                  : `${t('panel.pluginVersion')} ${data.pluginVersion}`,
+              ].filter((part) => part !== null).join('  ·  '),
             ),
       )
 
@@ -1750,6 +1762,22 @@ window.__ModuleLoader__.load({
                     onChangePort: async (nextPort) => {
                       const current = dialog
                       const result = await openWorkspace(current.volume, current.workspace, current.password ?? '', false, { port: nextPort })
+                      // A changed port is a NEW instance: the dialog must point at
+                      // the new address, otherwise the box says "saved" while the
+                      // link above still opens the old port.
+                      if (result !== undefined && result.ok === true) {
+                        setDialog((previous) =>
+                          previous === null || previous.kind !== 'launched'
+                            ? previous
+                            : {
+                                ...previous,
+                                url: result.url ?? '',
+                                port: result.port ?? (Number.isInteger(nextPort) ? nextPort : null),
+                                portError: '',
+                                password: current.password ?? '',
+                              },
+                        )
+                      }
                       return result
                     },
                   })

@@ -49,6 +49,7 @@
     "starter": "生成启动脚本",
     "free": "可用",
     "dshVersion": "DSH 版本",
+    "pluginVersion": "插件版本",
     "unknownVersion": "未知",
     "initRoot": "初始化这块盘",
     "rootPath": "移动工作区根目录",

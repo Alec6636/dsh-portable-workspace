@@ -11,6 +11,7 @@
 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 
 import {
@@ -650,6 +651,20 @@ async function clearIndex() {
  * @param settings - Resolved plugin settings.
  * @returns the state payload.
  */
+/**
+ * Version of THIS bundle, read from its own package.json at call time.
+ *
+ * Reading the file (instead of hard-coding a constant) keeps the number shown
+ * in the panel truthful after any upgrade: a constant would have to be bumped
+ * in two places on every release, and a missed bump would display a version
+ * that is not the code actually running.
+ */
+async function pluginVersionOf() {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const pkg = await readJson(join(here, 'package.json')).catch(() => undefined)
+  return typeof pkg?.version === 'string' ? pkg.version : ''
+}
+
 async function collectState(ctx, settings) {
   const remembered = await readIndex()
   // A root moved to a non-drive-letter location (another disk, a subfolder, a
@@ -754,6 +769,8 @@ async function collectState(ctx, settings) {
     ok: true,
     profile: PROFILE_NAME,
     dshVersion: dshVersion ?? '',
+    // Own bundle version, so the panel can tell which code is really loaded.
+    pluginVersion: await pluginVersionOf(),
     leftoverCount: leftovers.length,
     upgradePending: pendingUpgrade,
     runningInstances,
@@ -1365,7 +1382,12 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       // Sweep the stale cookies ONCE, riding on this same response's
       // Set-Cookie headers. `running` reuses the old port -> no sweep.
       const newPortGenerated = launchStageCreatesNewPort(launched?.stage)
-      if (newPortGenerated && !sweptThisRequest) {
+      // Pressing "更换端口" always yields a fresh authority (a different port,
+      // or the same port relaunched), so it must sweep even when that request
+      // already swept at boot: the point is to drop the cookies the OLD
+      // authority left behind before the user opens the new address.
+      const portChangedByUser = wantsPort === true && launched?.ok === true
+      if ((newPortGenerated || portChangedByUser) && (!sweptThisRequest || portChangedByUser)) {
         launched.cookiePrune = await forcePruneAuthCookies(req, res, settings, opts)
       }
       if (launched && (launched.stage === 'launched' || launched.stage === 'launching' || launched.stage === 'running')) void maybeAutoBackup(root, id).catch(() => undefined)
