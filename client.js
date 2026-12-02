@@ -94,12 +94,14 @@ window.__ModuleLoader__.load({
       'panel.retry': '重试',
       'panel.dismiss': '关闭',
       'panel.fixedPort': '固定端口',
-      'panel.fixedPortPlaceholder': '留空则每次自动分配',
+      'panel.fixedPortPlaceholder': '例如 51234',
+      'panel.fixedPortHint': '端口范围 1024–65535，留空则每次随机分配。',
       'panel.changePort': '更换端口',
       'panel.changingPort': '正在更换端口…',
       'panel.portBusy': '端口被占用，请更换端口。',
       'panel.portInvalid': '端口必须是 1024–65535 之间的整数。',
       'panel.portSaved': '已保存，下次打开继续用这个端口。',
+      'panel.portSame': '与旧端口一致，未作变更。',
       'panel.portAuto': '当前为自动分配端口，重启后可能变化。',
       'panel.optional': '可选',
       'panel.required': '必需',
@@ -291,12 +293,14 @@ window.__ModuleLoader__.load({
       'panel.retry': 'Retry',
       'panel.dismiss': 'Dismiss',
       'panel.fixedPort': 'Fixed port',
-      'panel.fixedPortPlaceholder': 'Leave empty to auto-assign',
+      'panel.fixedPortPlaceholder': 'e.g. 51234',
+      'panel.fixedPortHint': 'Ports 1024-65535; leave it empty to auto-assign a random port each time.',
       'panel.changePort': 'Change port',
       'panel.changingPort': 'Changing port…',
       'panel.portBusy': 'This port is already in use. Pick another port.',
       'panel.portInvalid': 'The port must be an integer between 1024 and 65535.',
       'panel.portSaved': 'Saved — this port will be reused next time.',
+      'panel.portSame': 'Same as the saved port — nothing changed.',
       'panel.portAuto': 'Port is auto-assigned and may change after a restart.',
       'panel.optional': 'optional',
       'panel.required': 'required',
@@ -1146,6 +1150,15 @@ window.__ModuleLoader__.load({
             setError(serverText(result.message ?? '', tRef.current) || tRef.current('error.unknown'))
             return
           }
+          if (result.stage === 'port-same') {
+            // Nothing was restarted; keep the current address on screen.
+            setDialog((previous) =>
+              previous === null || previous.kind !== 'launched'
+                ? previous
+                : { ...previous, url: result.url !== undefined && result.url !== '' ? result.url : previous.url, portError: '' },
+            )
+            return result
+          }
           if (result.stage === 'launched' || result.stage === 'running') {
             setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', port: result.port ?? null, password: password ?? '' })
           } else {
@@ -1772,7 +1785,11 @@ window.__ModuleLoader__.load({
                             : {
                                 ...previous,
                                 url: result.url ?? '',
-                                port: result.port ?? (Number.isInteger(nextPort) ? nextPort : null),
+                                // An empty box means "auto" (user m18116): the
+                                // host still reports the port it just picked, but
+                                // writing that number back into the box would make
+                                // the next open look like a pinned port.
+                                port: Number.isInteger(nextPort) ? (Number.isInteger(result.port) ? result.port : nextPort) : null,
                                 portError: '',
                                 password: current.password ?? '',
                               },
@@ -2111,12 +2128,22 @@ window.__ModuleLoader__.load({
           }
           next = Number(text)
         }
+        // Typing the port that is already saved is a no-op (user m18116):
+        // restarting the instance to land on the same number only costs the
+        // user their session, so say so instead of acting.
+        if (next !== null && port != null && next === port) {
+          setPortError('')
+          setPortNotice(t('panel.portSame'))
+          return
+        }
         setBusyPort(true)
         setPortError('')
         setPortNotice('')
         try {
           const result = await onChangePort(next)
-          if (result !== undefined && result.ok === true) {
+          if (result !== undefined && result.ok === true && result.stage === 'port-same') {
+            setPortNotice(t('panel.portSame'))
+          } else if (result !== undefined && result.ok === true) {
             setPortText(next == null ? '' : String(next))
             setPortNotice(next == null ? t('panel.portAuto') : t('panel.portSaved'))
           } else {
@@ -2151,7 +2178,10 @@ window.__ModuleLoader__.load({
               if (event.key === 'Enter') void submitPort()
             },
             style: {
-              flex: 1,
+              // Short on purpose (user m18116): a full-width box pushed the
+              // button against the footer actions and invited misclicks.
+              width: 120,
+              flex: '0 0 auto',
               minWidth: 0,
               height: 30,
               boxSizing: 'border-box',
@@ -2170,6 +2200,9 @@ window.__ModuleLoader__.load({
             busyPort === true ? t('panel.changingPort') : t('panel.changePort'),
           ),
         ),
+        // The accepted range and what an empty box means belong next to the
+        // field itself, not only in a placeholder that typing erases (m18190).
+        h('div', { style: { marginTop: 6, fontSize: 12, color: T.labelTertiary } }, t('panel.fixedPortHint')),
         portError === ''
           ? null
           : h('div', { style: { marginTop: 6, fontSize: 12, color: T.error } }, portError),

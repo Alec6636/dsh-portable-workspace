@@ -944,6 +944,15 @@ export async function resolvePortPin({ root, id, applyPort, port, host, alreadyR
       }
     }
   }
+  // Typing the number that is already saved is not a change (user m18116):
+  // restarting the instance to land on the same port only costs the user their
+  // session, so report it and leave everything alone. This sits AFTER the busy
+  // check on purpose — a saved port someone else grabbed must still say so.
+  const savedPort = found.manifest.port ?? null
+  if (applyPort === true && pinned !== null && savedPort === pinned
+      && (alreadyRunning !== true || runningPort === pinned)) {
+    return { ok: true, port: pinned, applyPort: true, restart: false, unchanged: true }
+  }
   if (applyPort === true) await updateWorkspace(root, id, { port: pinned }).catch(() => undefined)
   return { ok: true, port: pinned, applyPort: applyPort === true, restart }
 }
@@ -962,6 +971,18 @@ async function launchWorkspace(ctx, settings, { root, id, password, host, skipMi
   })
   if (pin.ok !== true) return { ...prepared, ...pin, ok: false }
   const pinned = pin.port
+  if (pin.unchanged === true) {
+    // Nothing to restart: the box already held the saved port.
+    return {
+      ...prepared,
+      ok: true,
+      stage: 'port-same',
+      code: 'port-same',
+      port: pinned,
+      url: prepared.url ?? '',
+      message: '与旧端口一致，未作变更。',
+    }
+  }
   if (prepared.alreadyRunning === true && pin.restart !== true) {
     // Password was accepted (or the workspace is already unlocked in this
     // session): record the unlock against the live instance URL.

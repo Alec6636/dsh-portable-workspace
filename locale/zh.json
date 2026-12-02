@@ -115,7 +115,10 @@
     "stopAllWorking": "正在关闭…",
     "stopAllDone": "已关闭 {count} 个便携实例",
     "stopAllCookiePruned": "已顺带清理过期失效 Cookie",
-    "runningInstances": "当前有 {count} 个便携实例在运行中：{names}"
+    "runningInstances": "当前有 {count} 个便携实例在运行中：{names}",
+    "portSame": "与旧端口一致，未作变更。",
+    "fixedPortHint": "端口范围 1024–65535，留空则每次随机分配。",
+    "fixedPortPlaceholder": "例如 51234"
   },
   "error": {
     "network": "无法连接 DSH 主机，请确认页面与主机的连接正常后重试。",

@@ -115,7 +115,10 @@
     "stopAllWorking": "Stopping…",
     "stopAllDone": "Stopped {count} portable instance(s)",
     "stopAllCookiePruned": "also cleared stale auth cookies",
-    "runningInstances": "{count} portable instance(s) currently running: {names}"
+    "runningInstances": "{count} portable instance(s) currently running: {names}",
+    "portSame": "Same as the saved port — nothing changed.",
+    "fixedPortHint": "Ports 1024-65535; leave it empty to auto-assign a random port each time.",
+    "fixedPortPlaceholder": "e.g. 51234"
   },
   "error": {
     "network": "Cannot reach the DSH host. Check the page connection and try again.",
