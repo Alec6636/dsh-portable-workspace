@@ -71,6 +71,7 @@ import {
   applyBackup,
   rotatePassword,
 } from './lib/workspace.js'
+import { ensureWorkspaceHome, relinkWorkspaceHome } from './lib/home.js'
 import { findPortableRoots, readMarker, rootIsReachable, rootPathOf } from './lib/volumes.js'
 import { checkCompatibilities } from './lib/compatibility.js'
 import { clearAccount, describeAccount, importAccount, localHome } from './lib/credentials.js'
@@ -475,6 +476,51 @@ let previouslyLive = new Set()
  */
 const launchedPids = new Set()
 
+/**
+ * In-flight migration progress, keyed by `root::id`.
+ *
+ * The first open of an upgraded workspace can copy tens of thousands of files
+ * (tens of MB), and the panel used to sit on a static "正在打开…" the whole
+ * time. `/open` is a single POST that only answers at the end, so the panel has
+ * no way to ask "how far along are you" — this map is that answer, read by the
+ * new `GET /progress` route while the open is still running.
+ *
+ * Entries are dropped as soon as the open finishes (success or failure), so a
+ * stale number can never be mistaken for live work.
+ */
+const openProgress = new Map()
+
+/** Key one workspace's progress slot. */
+function progressKey(root, id) {
+  return `${String(root ?? '').toLowerCase()}::${String(id ?? '')}`
+}
+
+/**
+ * Build the `onProgress` callback handed to `ensureWorkspaceHome`.
+ *
+ * `copyTree` reports `(done, total, phase)`; the phase names the directory being
+ * copied ("storages", "win-bash", "profile", "import") so the panel can say
+ * what it is doing instead of showing a bare counter.
+ */
+function progressFor(ctx, root, id) {
+  const key = progressKey(root, id)
+  const startedAt = Date.now()
+  openProgress.set(key, { phase: 'start', done: 0, total: 0, startedAt })
+  return (done, total, phase) => {
+    const entry = openProgress.get(key)
+    if (entry === undefined) return
+    entry.done = done
+    entry.total = total
+    if (typeof phase === 'string' && phase !== '') entry.phase = phase
+    entry.at = Date.now()
+  }
+}
+
+/** Clear a workspace's progress slot once its open has settled. */
+function clearProgress(root, id) {
+  openProgress.delete(progressKey(root, id))
+}
+
 /** Forget unlocks whose volume went away or is no longer readable. */
 async function pruneUnlocked(liveRoots) {
   const live = new Set(liveRoots.map((root) => String(root).toLowerCase()))
@@ -685,7 +731,12 @@ async function collectState(ctx, settings) {
   for (const entry of found) {
     const layout = layoutOf(entry.root)
     const workspaces = await listWorkspaces(entry.root).catch(() => [])
-    const profileReady = await profileExists(layout.profileDir).catch(() => false)
+    // The profile layer is per workspace since 0.1.17. A volume reports itself
+    // ready when its first workspace carries an overlay; a volume that has no
+    // workspace yet falls back to the shared store it will seed from.
+    const profileReady = await profileExists(
+      workspaces[0]?.paths.profileDir ?? join(layout.sharedHome, 'profiles', PROFILE_NAME),
+    ).catch(() => false)
     const items = []
     for (const item of workspaces) {
       const runtime = await readRuntime(item.paths).catch(() => undefined)
@@ -731,7 +782,7 @@ async function collectState(ctx, settings) {
       space: entry.space ?? undefined,
       profileReady,
       reachable: await rootIsReachable(entry.root).catch(() => false),
-      account: await describeAccount(layout.homeDir).catch(() => undefined),
+      account: await describeAccount(layout.sharedHome).catch(() => undefined),
       workspaces: items,
     })
   }
@@ -748,9 +799,14 @@ async function collectState(ctx, settings) {
     })
   }
 
+  // Version overview of the packages a portable profile carries. It is a
+  // per-volume answer, so it reads the shared store the workspaces seed from.
   const profileDependencies = installation === undefined
     ? {}
-    : (await installedPackages({ profileDir: layoutOf(found[0]?.root ?? '').profileDir, installation })
+    : (await installedPackages({
+      profileDir: join(layoutOf(found[0]?.root ?? '').sharedHome, 'profiles', PROFILE_NAME),
+      installation,
+    })
       .catch(() => ({ sources: {} }))).sources ?? {}
 
   // Command-line scan is the only source of truth that survives a Host restart
@@ -801,7 +857,7 @@ async function collectState(ctx, settings) {
  *
  * @returns `{ ok, stage, ... }` describing what still needs the user's decision.
  */
-async function prepareOpen(ctx, settings, { root, id, password }) {
+async function prepareOpen(ctx, settings, { root, id, password, progress }) {
   const found = await readWorkspace(root, id)
   if (found === undefined) {
     const error = new Error(`找不到工作区：${id}`)
@@ -809,7 +865,6 @@ async function prepareOpen(ctx, settings, { root, id, password }) {
     throw error
   }
   const { manifest, paths } = found
-  const layout = layoutOf(root)
   const passwordProtected = manifest.password != null
   // Re-validate the unlock right before opening: if the instance it was
   // granted for has gone away (drive pulled, process exited, replug), the
@@ -852,13 +907,49 @@ async function prepareOpen(ctx, settings, { root, id, password }) {
   }
   result.installation = { resources: installation.resources, asar: installation.asar }
 
-  const profile = await ensurePortableProfile(layout)
+  // Materialize (or repair) this workspace's own home before anything reads it.
+  // `DSH_HOME` points at `<workspace>/home`, so an unseeded home would start an
+  // instance with an empty profile: no credentials, no memory, no plugins.
+  //
+  // `options.progress` is forwarded all the way down to `copyTree`, which is
+  // where the bytes actually move (the first open of an upgraded workspace can
+  // copy tens of thousands of files). Without it the panel sits on a static
+  // "正在打开…" for minutes and the user cannot tell a slow migration from a
+  // hang — the exact complaint that produced this change.
+  const home = await ensureWorkspaceHome(root, paths, { onProgress: progress })
+  result.homeWarn = home.warn
+  // A failed legacy migration or a home written by a newer build is not a
+  // cosmetic warning: it is the difference between "your history is here" and
+  // "your history is gone". It must reach the panel, so it is carried on its
+  // own field rather than folded into the copy-mode notice.
+  if (Array.isArray(home.problems) && home.problems.length > 0) {
+    result.homeProblems = home.problems
+    result.homeWarn = home.problems.join(' ')
+  }
+  // What the upgrade actually did, so the panel can say "已并入 12 个文件" once
+  // instead of leaving the user to guess whether anything was migrated.
+  if (home.legacy !== undefined && home.legacy !== null) {
+    const parts = []
+    if (home.legacy.imported > 0) parts.push(`并入 ${home.legacy.imported} 个文件`)
+    if (home.legacy.merged > 0) parts.push(`合并 ${home.legacy.merged} 项会话记录`)
+    if (home.legacy.skipped > 0) parts.push(`跳过 ${home.legacy.skipped} 个已存在文件`)
+    if (parts.length > 0) result.homeMigrated = parts.join('，')
+  }
+  // Shared payload that vanished from the store leaves the workspace pointing
+  // at nothing. DSH reads a missing directory as "no data", so the launch would
+  // succeed while attachments silently disappear — report it instead.
+  if (Array.isArray(home.dangling) && home.dangling.length > 0) {
+    result.homeDangling = home.dangling
+    result.homeWarn = `共享数据缺失：${home.dangling.join('、')}。这些目录在卷上的实体已不存在，本次以空目录启动。`
+  }
+
+  const profile = await ensurePortableProfile(paths)
   result.profileReady = true
   result.profileCreated = profile.created
 
   const declared = manifest.plugins ?? []
   const check = await checkPlugins(declared, {
-    profileDir: layout.profileDir,
+    profileDir: paths.profileDir,
     installation,
   })
   result.plugins = check.items
@@ -872,7 +963,7 @@ async function prepareOpen(ctx, settings, { root, id, password }) {
   // the final authority), but it gives the user something actionable.
   const dshVersion = await dshVersionOf(installation).catch(() => undefined)
   const compat = await checkCompatibilities(declared, {
-    profileDir: layout.profileDir,
+    profileDir: paths.profileDir,
     installation,
     dshVersion,
   }).catch(() => [])
@@ -957,8 +1048,8 @@ export async function resolvePortPin({ root, id, applyPort, port, host, alreadyR
   return { ok: true, port: pinned, applyPort: applyPort === true, restart }
 }
 
-async function launchWorkspace(ctx, settings, { root, id, password, host, skipMissingPlugins, port, applyPort }) {
-  const prepared = await prepareOpen(ctx, settings, { root, id, password })
+async function launchWorkspace(ctx, settings, { root, id, password, host, skipMissingPlugins, port, applyPort, progress }) {
+  const prepared = await prepareOpen(ctx, settings, { root, id, password, progress })
   if (prepared.ok !== true) return prepared
   const pin = await resolvePortPin({
     root,
@@ -1283,6 +1374,28 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
     return { handled: true }
   }
 
+  // Poll target for the panel's migration progress window. Deliberately a GET
+  // so it can be polled while the `/open` POST is still in flight on the same
+  // connection pool; it answers `active: false` the moment the open settles.
+  if (method === 'GET' && route === '/progress') {
+    const root = url.searchParams.get('root') ?? ''
+    const id = url.searchParams.get('id') ?? ''
+    const entry = openProgress.get(progressKey(root, id))
+    if (entry === undefined) {
+      sendJson(res, 200, { ok: true, active: false })
+      return { handled: true }
+    }
+    sendJson(res, 200, {
+      ok: true,
+      active: true,
+      phase: entry.phase,
+      done: entry.done,
+      total: entry.total,
+      elapsedMs: Date.now() - entry.startedAt,
+    })
+    return { handled: true }
+  }
+
   if (method !== 'POST') {
     sendJson(res, 404, { ok: false, code: 'not-found', message: `没有这个接口：${method} ${route}` })
     return { handled: true }
@@ -1330,7 +1443,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
           workspacesDir: result.layout.workspacesDir,
           projectsDir: result.layout.projectsDir,
           supportDir: result.layout.supportDir,
-          homeDir: result.layout.homeDir,
+          sharedHome: result.layout.sharedHome,
         },
       })
       return { handled: true }
@@ -1349,8 +1462,11 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         plugins,
         notes: optionalField(body, 'notes') ?? '',
       })
-      const layout = layoutOf(root)
-      await ensurePortableProfile(layout).catch(() => undefined)
+      // Seed the new workspace's home right away so the panel can report a
+      // ready profile and the very first launch already sees the credentials,
+      // memory and plugin payload it inherits from the shared store.
+      await ensureWorkspaceHome(root, created.paths).catch(() => undefined)
+      await ensurePortableProfile(created.paths).catch(() => undefined)
       sendJson(res, 200, {
         ok: true,
         id: created.manifest.id,
@@ -1367,7 +1483,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
     case '/prepare': {
       const root = requireField(body, 'root')
       const id = requireField(body, 'id')
-      sendJson(res, 200, await prepareOpen(ctx, settings, { root, id, password: optionalField(body, 'password') ?? '' }))
+      sendJson(res, 200, await prepareOpen(ctx, settings, { root, id, password: optionalField(body, 'password') ?? '', progress: progressFor(ctx, root, id) }))
       return { handled: true }
     }
 
@@ -1386,18 +1502,31 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       // `opts.launchResult` is a TEST-ONLY injection seam: when present it
       // stands in for the real detached launch so the new-port gating can be
       // verified end-to-end. Production paths always use launchWorkspace().
-      const launched = opts.launchResult !== undefined
-        ? opts.launchResult
-        : await launchWorkspace(ctx, settings, {
-          root,
-          id,
-          password: optionalField(body, 'password') ?? '',
-          host,
-          // `null` from an emptied box means "auto-assign from now on".
-          applyPort: wantsPort,
-          port: parsed.port,
-          skipMissingPlugins: body.skipMissingPlugins === true,
-        })
+      //
+      // The progress slot is opened before the first byte is copied and always
+      // cleared afterwards, so `GET /progress` never reports work that is not
+      // running. `progressFor` also covers the early-return paths (wrong
+      // password, missing plugins) — those never touch a file, so the slot is
+      // dropped immediately instead of lingering until the next poll.
+      let launched
+      const progress = opts.launchResult !== undefined ? undefined : progressFor(ctx, root, id)
+      try {
+        launched = opts.launchResult !== undefined
+          ? opts.launchResult
+          : await launchWorkspace(ctx, settings, {
+            root,
+            id,
+            password: optionalField(body, 'password') ?? '',
+            host,
+            // `null` from an emptied box means "auto-assign from now on".
+            applyPort: wantsPort,
+            port: parsed.port,
+            skipMissingPlugins: body.skipMissingPlugins === true,
+            progress,
+          })
+      } finally {
+        clearProgress(root, id)
+      }
       // A fresh instance was spawned with `--port 0`, i.e. a brand-new
       // authority (and therefore a new auth cookie) is about to appear.
       // Sweep the stale cookies ONCE, riding on this same response's
@@ -1426,18 +1555,18 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         throw error
       }
       guardPassword(found.manifest, body.password, root, id)
-      const layout = layoutOf(root)
       const installation = await resolveInstallation(settings.installationRoot)
       if (installation === undefined) {
         const error = new Error('没有找到本机的 DeepSeek Harness 安装目录。')
         error.code = 'unavailable'
         throw error
       }
-      await ensurePortableProfile(layout)
+      await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
+      await ensurePortableProfile(found.paths)
       const declared = found.manifest.plugins ?? []
       const dshVersion = await dshVersionOf(installation).catch(() => undefined)
       const compat = await checkCompatibilities(declared, {
-        profileDir: layout.profileDir,
+        profileDir: found.paths.profileDir,
         installation,
         dshVersion,
       }).catch(() => [])
@@ -1445,7 +1574,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         .filter((item) => item.status === 'incompatible')
         .map((item) => ({ name: item.name, reasons: item.reasons, advice: item.advice, optional: declared.find((d) => d.name === item.name)?.optional === true }))
       const result = await installPlugins(declared, {
-        profileDir: layout.profileDir,
+        profileDir: found.paths.profileDir,
         installation,
         includeOptional: body.includeOptional === true,
         logPath: join(found.paths.logsDir, 'plugins.log'),
@@ -1484,21 +1613,21 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         error.code = 'unavailable'
         throw error
       }
-      const layout = layoutOf(root)
-      await ensurePortableProfile(layout)
+      await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
+      await ensurePortableProfile(found.paths)
       // The market shows short display names (`dsh-web-all`, `modlens`) but npm
       // only knows scoped names (`@linxin666/dsh-web-all`, `@liustack/modlens`).
       // Resolve first, and when the newest release needs a newer DSH than this
       // host, pin the newest compatible release instead of letting the market
       // hide the plugin entirely.
       const resolved = await resolvePluginSpec(spec, {
-        portableHome: layout.homeDir,
+        portableHome: found.paths.homeDir,
         localHome: localHome(),
-        profileDir: layout.profileDir,
+        profileDir: found.paths.profileDir,
         dshVersion: await dshVersionOf(installation).catch(() => undefined),
       })
       const hints = [...resolved.hints]
-      const result = await runPnpm(installation, layout.profileDir, ['add', resolved.spec], {
+      const result = await runPnpm(installation, found.paths.profileDir, ['add', resolved.spec], {
         logPath: join(found.paths.logsDir, 'plugins.log'),
       })
       const notFound = /404|not found/i.test(result.output)
@@ -1515,7 +1644,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         // pnpm add only writes dependencies; the loader activates a plugin via
         // dsh.profile.bundles. Without this the plugin is installed but never
         // mounted (the exact failure behind "market not visible").
-        activated = await activateBundles(layout.profileDir, [name]).catch(() => [])
+        activated = await activateBundles(found.paths.profileDir, [name]).catch(() => [])
       }
       sendJson(res, 200, {
         ok: result.code === 0,
@@ -1540,9 +1669,8 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         throw error
       }
       const plugins = found.manifest.plugins ?? []
-      const layout = layoutOf(root)
       const installation = await resolveInstallation(settings.installationRoot).catch(() => undefined)
-      const check = await checkPlugins(plugins, { profileDir: layout.profileDir, installation })
+      const check = await checkPlugins(plugins, { profileDir: found.paths.profileDir, installation })
       sendJson(res, 200, { ok: true, declared: plugins, items: check.items })
       return { handled: true }
     }
@@ -1703,14 +1831,23 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
 
     case '/account/logout': {
       const root = requireField(body, 'root')
+      // Since 0.1.17 every workspace carries its own copy of the account
+      // material, so signing out has to reach the shared store (the seed source
+      // for future workspaces) and every existing workspace home. Otherwise a
+      // workspace opened tomorrow would start out already signed in.
       const layout = layoutOf(root)
-      const result = await clearAccount(layout.homeDir)
+      const result = await clearAccount(layout.sharedHome)
+      const cleared = []
+      for (const item of await listWorkspaces(root).catch(() => [])) {
+        const outcome = await clearAccount(item.paths.homeDir).catch(() => ({ removed: [] }))
+        if (outcome.removed.length > 0) cleared.push({ id: item.manifest.id, removed: outcome.removed })
+      }
       // Every workspace on this volume must re-verify next time.
       const prefix = `${String(root).toLowerCase()}::`
       for (const key of [...unlocked.keys()]) {
         if (key.startsWith(prefix)) unlocked.delete(key)
       }
-      sendJson(res, 200, { ok: true, ...result })
+      sendJson(res, 200, { ok: true, ...result, workspaces: cleared })
       return { handled: true }
     }
 
@@ -1726,8 +1863,14 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       }
       // Plugins are not copied across volumes; snapshot the source profile's
       // dependencies so the destination offers to reinstall them on next open.
-      const snapshot = await snapshotPlugins(layoutOf(root).profileDir).catch(() => [])
+      const snapshot = await snapshotPlugins(
+        found?.paths.profileDir ?? join(layoutOf(root).sharedHome, 'profiles', PROFILE_NAME),
+      ).catch(() => [])
       const result = await migrateWorkspace(root, id, toRoot, { move: body.move === true, plugins: snapshot })
+      // A junction stores an absolute path, so every link inside the moved home
+      // still points at the old volume. Rewrite them now; otherwise the first
+      // launch on the destination drive fails on a dangling path.
+      if (result?.toPaths !== undefined) await relinkWorkspaceHome(toRoot, result.toPaths).catch(() => 0)
       await rememberRoots([{ root: toRoot, drive: '', marker: { rootId: result.manifest.rootId } }]).catch(() => undefined)
       sendJson(res, 200, {
         ok: true,
@@ -1743,6 +1886,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
 
     case '/settings': {
       const hasPatch = typeof body.maxBackups === 'number' || typeof body.autoBackup === 'boolean'
+        || typeof body.backupAttachments === 'boolean' || typeof body.autoBackupAttachments === 'boolean'
       const settingsNow = hasPatch ? await writeSettings(body) : await readSettings()
       sendJson(res, 200, { ok: true, ...settingsNow })
       return { handled: true }
@@ -1772,6 +1916,11 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       const record = await createBackup(root, id, workspacePaths(root, id), {
         kind: body.kind === 'auto' ? 'auto' : 'manual',
         maxBackups: s.maxBackups,
+        // A manual snapshot is the one the user intends to carry elsewhere, so
+        // it follows the "include attachments" setting; an automatic one only
+        // takes the payload when that was opted into separately, because it
+        // runs on every open.
+        attachments: body.kind === 'auto' ? s.autoBackupAttachments === true : s.backupAttachments !== false,
       })
       sendJson(res, 200, { ok: true, backup: record })
       return { handled: true }
@@ -1808,9 +1957,17 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       const s = await readSettings()
       const savedManifest = { ...target.manifest }
       // Keep a reversible pre-restore snapshot of the target before overwriting.
-      await createBackup(root, id, target.paths, { kind: 'pre-restore', maxBackups: s.maxBackups, prune: false }).catch(() => undefined)
+      // It carries the attachments too: if the restore then fails halfway, the
+      // snapshot is the only way back, and a snapshot that dropped the uploads
+      // would be a worse copy than the workspace it replaced.
+      await createBackup(root, id, target.paths, {
+        kind: 'pre-restore',
+        maxBackups: s.maxBackups,
+        prune: false,
+        attachments: s.backupAttachments !== false,
+      }).catch(() => undefined)
       await stopRunningInstance(target.paths).catch(() => false)
-      await applyBackup(backupDir, target.paths, savedManifest)
+      const restored = await applyBackup(backupDir, target.paths, savedManifest)
       await healSessionCwds(target.paths).catch(() => ({ rewritten: 0 }))
       await healWorkspaceRegistry(target.paths).catch(() => 0)
       await healProjcacheCwds(target.paths.storagesDir, defaultWorkspaceDirOf(target.paths)).catch(() => 0)
@@ -1818,7 +1975,7 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       await writeStarterScript(target.paths, savedManifest).catch(() => undefined)
       await writeRuntime(target.paths, { url: '', pid: null, lastUrlSeenAt: 0, startedAt: Date.now() }).catch(() => undefined)
       clearUnlocked(root, id)
-      sendJson(res, 200, { ok: true, id, name: savedManifest.name })
+      sendJson(res, 200, { ok: true, id, name: savedManifest.name, links: restored?.links ?? 0 })
       return { handled: true }
     }
     
@@ -1877,7 +2034,10 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
     case '/account/status': {
       const root = requireField(body, 'root')
       const layout = layoutOf(root)
-      sendJson(res, 200, { ok: true, ...(await describeAccount(layout.homeDir)) })
+      // The account belongs to the volume, so it is reported from the shared
+      // store that every workspace home is seeded from — not from one
+      // workspace's private copy.
+      sendJson(res, 200, { ok: true, ...(await describeAccount(layout.sharedHome)) })
       return { handled: true }
     }
 
@@ -1885,8 +2045,22 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       const root = requireField(body, 'root')
       const overwrite = body?.overwrite === true
       const layout = layoutOf(root)
-      const result = await importAccount(layout.homeDir, { overwrite })
-      sendJson(res, 200, { ok: true, ...result, account: await describeAccount(layout.homeDir) })
+      const result = await importAccount(layout.sharedHome, { overwrite })
+      // Existing workspaces already carry their own copy of the account files,
+      // so importing at the volume level must reach them too or the user stays
+      // signed out until every workspace is re-seeded by hand.
+      const imported = []
+      for (const item of await listWorkspaces(root).catch(() => [])) {
+        await ensureDir(item.paths.homeDir).catch(() => undefined)
+        const outcome = await importAccount(item.paths.homeDir, { overwrite }).catch(() => ({ copied: [] }))
+        if (outcome.copied.length > 0) imported.push({ id: item.manifest.id, copied: outcome.copied })
+      }
+      sendJson(res, 200, {
+        ok: true,
+        ...result,
+        workspaces: imported,
+        account: await describeAccount(layout.sharedHome),
+      })
       return { handled: true }
     }
 
@@ -1935,6 +2109,12 @@ async function readSettings() {
   return {
     maxBackups: Number(v?.maxBackups) > 0 ? Math.min(50, Math.floor(Number(v.maxBackups))) : 5,
     autoBackup: v?.autoBackup === true,
+    // Whether a manual backup carries the volume's attachment payload. Defaults
+    // to true: an upload the user cannot restore is worse than a bigger archive,
+    // and the archive hard-links the payload instead of copying it, so the cost
+    // is archive size and time, not a second copy on disk.
+    backupAttachments: v?.backupAttachments !== false,
+    autoBackupAttachments: v?.autoBackupAttachments === true,
   }
 }
 
@@ -1943,6 +2123,8 @@ async function writeSettings(patch) {
   const next = {
     maxBackups: Number(patch?.maxBackups) > 0 ? Math.min(50, Math.floor(Number(patch.maxBackups))) : cur.maxBackups,
     autoBackup: typeof patch?.autoBackup === 'boolean' ? patch.autoBackup : cur.autoBackup,
+    backupAttachments: typeof patch?.backupAttachments === 'boolean' ? patch.backupAttachments : cur.backupAttachments,
+    autoBackupAttachments: typeof patch?.autoBackupAttachments === 'boolean' ? patch.autoBackupAttachments : cur.autoBackupAttachments,
   }
   await writeJson(join(stateDir(), 'settings.json'), { version: 1, ...next })
   return next
@@ -2005,7 +2187,13 @@ async function maybeAutoBackup(root, id) {
   const s = await readSettings().catch(() => ({ autoBackup: false, maxBackups: 5 }))
   if (s.autoBackup !== true) return
   const paths = workspacePaths(root, id)
-  await createBackup(root, id, paths, { kind: 'auto', maxBackups: s.maxBackups }).catch(() => undefined)
+  await createBackup(root, id, paths, {
+    kind: 'auto',
+    maxBackups: s.maxBackups,
+    // Opt-in only: this runs on every open, and the attachment store is 682 MB
+    // of archives to build each time on a volume that has one.
+    attachments: s.autoBackupAttachments === true,
+  }).catch(() => undefined)
 }
 
 function registerRoutes(ctx, settings) {
@@ -2128,7 +2316,8 @@ function registerTool(ctx, settings) {
             password: args?.password ?? '',
             hint: args?.hint ?? '',
           })
-          await ensurePortableProfile(layoutOf(root)).catch(() => undefined)
+          await ensureWorkspaceHome(root, created.paths).catch(() => undefined)
+          await ensurePortableProfile(created.paths).catch(() => undefined)
           const recoveryLine = created.recoveryCode === ''
             ? ''
             : `\n恢复密钥（只显示这一次，请立刻抄写保存）：${created.recoveryCode}`
@@ -2154,10 +2343,10 @@ function registerTool(ctx, settings) {
           if (found === undefined) return `找不到工作区：${id}`
           const installation = await resolveInstallation(settings.installationRoot)
           if (installation === undefined) return '没有找到本机的 DeepSeek Harness 安装目录。'
-          const layout = layoutOf(root)
-          await ensurePortableProfile(layout)
+          await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
+          await ensurePortableProfile(found.paths)
           const result = await installPlugins(found.manifest.plugins ?? [], {
-            profileDir: layout.profileDir,
+            profileDir: found.paths.profileDir,
             installation,
             includeOptional: args?.includeOptional === true,
             logPath: join(found.paths.logsDir, 'plugins.log'),
@@ -2178,8 +2367,13 @@ function registerTool(ctx, settings) {
               return `迁移被拒绝：${errorText(error)}`
             }
           }
-          const snapshot = await snapshotPlugins(layoutOf(root).profileDir).catch(() => [])
+          const snapshot = await snapshotPlugins(
+            found?.paths.profileDir ?? join(layoutOf(root).sharedHome, 'profiles', PROFILE_NAME),
+          ).catch(() => [])
           const result = await migrateWorkspace(root, id, toRoot, { move: args?.move === true, plugins: snapshot })
+          // Now that the workspace lives on another volume, its junctions still
+          // name the old drive. Rewrite them before reporting success.
+          if (result?.toPaths !== undefined) await relinkWorkspaceHome(toRoot, result.toPaths).catch(() => 0)
           return `已迁移到 ${toRoot}，工作区 id ${result.manifest.id}；已把 ${result.manifest.plugins.length} 个插件写入清单，下次打开会提示安装。`
         }
         return `不认识的 action：${action}`

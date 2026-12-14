@@ -27,13 +27,14 @@ if (root === undefined) {
 
 const { layout } = await ensurePortableRoot(root)
 console.log('root   ', root)
-console.log('home   ', layout.homeDir)
+console.log('store  ', layout.sharedHome)
 
 const { manifest, paths } = await createWorkspace(root, {
   name: `端到端测试-${Date.now().toString(36)}`,
   password: '',
 })
 console.log('created', manifest.id, 'key', workspaceKey(root, manifest.id))
+console.log('home   ', paths.homeDir)
 await writeLaunchPatch(paths)
 await writeRuntime(paths, {})
 
@@ -46,10 +47,10 @@ console.log('cli    ', installation.cli)
 console.log('harness', installation.harness)
 console.log('electron carrier', installation.electron)
 
-const scaffold = await ensurePortableProfile(layout)
+const scaffold = await ensurePortableProfile(paths)
 console.log('profile', scaffold.created.join(',') || '(already present)')
 
-const check = await checkPlugins([], { profileDir: layout.profileDir, installation })
+const check = await checkPlugins([], { profileDir: paths.profileDir, installation })
 console.log('bundles', check.items.length, 'missing', check.missing.length)
 
 const plan = buildLaunchPlan({ paths, installation, patchPath: paths.patchPath, port: 0 })

@@ -185,6 +185,10 @@ window.__ModuleLoader__.load({
       'panel.backupEmpty': '还没有备份',
       'panel.maxBackupCount': '最多保留份数',
       'panel.autoBackup': '每次打开工作区前自动备份',
+      'panel.backupAttachments': '备份包含附件（图片/文件）',
+      'panel.autoBackupAttachments': '自动备份也包含附件（每份会大几百 MB）',
+      'panel.backupAttachHint': '附件存在共享库里，备份只加一份硬链接，不会重复占磁盘。',
+      'panel.backupHasAttach': '含附件',
       'panel.saveSettings': '保存设置',
       'panel.settingsSaved': '设置已保存',
       'panel.restore': '恢复',
@@ -384,6 +388,10 @@ window.__ModuleLoader__.load({
       'panel.backupEmpty': 'No backups yet',
       'panel.maxBackupCount': 'Max backups to keep',
       'panel.autoBackup': 'Auto-backup before each open',
+      'panel.backupAttachments': 'Include attachments (images/files)',
+      'panel.autoBackupAttachments': 'Include them in auto-backups too (hundreds of MB each)',
+      'panel.backupAttachHint': 'Attachments live in the shared store; a backup hard-links them, so it costs no extra disk.',
+      'panel.backupHasAttach': 'with attachments',
       'panel.saveSettings': 'Save settings',
       'panel.settingsSaved': 'Settings saved',
       'panel.restore': 'Restore',
@@ -610,6 +618,14 @@ window.__ModuleLoader__.load({
       [/^最新版 (.+?) 要求 DSH (.+?)，本机 (.+?) 不满足，已改用兼容版 (.+?)。$/, 'Latest version $1 requires DSH $2, which the local $3 does not meet; using compatible version $4 instead.'],
       [/^最新版 (.+?) 要求 DSH (.+?)，本机 (.+?) 不满足，且没有找到兼容的旧版本。$/, 'Latest version $1 requires DSH $2, which the local $3 does not meet, and no compatible older version was found.'],
       [/^npm 上没有这个包名。.*$/, 'This package name does not exist on npm. The market shows short names; the real package name usually has an author prefix (for example dsh-web-all is @linxin666/dsh-web-all, modlens is @liustack/modlens). Enter the full package name.'],
+      // ---- per-workspace home warnings (lib/home.js, index.js) ----
+      ['这个盘不支持目录链接（NTFS 才支持），插件与附件会在每个工作区各存一份，占用明显更大。', 'This drive does not support directory links (NTFS is required), so plugins and attachments are copied into every workspace, using noticeably more space.'],
+      [/^共享数据缺失：(.+?)。这些目录在卷上的实体已不存在，本次以空目录启动。$/, 'Shared data is missing: $1. Those directories no longer exist on the drive, so this session starts with empty ones.'],
+      // The host joins the missing-directory list with the Chinese enumeration
+      // comma; in an English UI it must read as a plain comma-separated list.
+      ['、', ', '],
+      ['共享数据缺失：', 'Shared data is missing: '],
+      ['。这些目录在卷上的实体已不存在，本次以空目录启动。', '. Those directories no longer exist on the drive, so this session starts with empty ones.'],
       // ---- templated errors from index.js / lib/workspace.js ----
       [/^找不到工作区：(.+)$/, 'Workspace not found: $1'],
       [/^缺少字段：(.+)$/, 'Missing field: $1'],
@@ -1038,6 +1054,11 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('')
       const [notice, setNotice] = React.useState('')
       const [dialog, setDialog] = React.useState(null)
+      // Migration progress for the workspace currently being opened: `null`
+      // when nothing is being copied. The Host copies tens of thousands of
+      // files on the first open of an upgraded workspace, so a static
+      // "正在打开…" left the user unable to tell a slow migration from a hang.
+      const [progress, setProgress] = React.useState(null)
       const [showCreate, setShowCreate] = React.useState(false)
       const [showInit, setShowInit] = React.useState(false)
 
@@ -1071,6 +1092,38 @@ window.__ModuleLoader__.load({
       }, [load])
 
       /** Run one action with a busy label and a uniform failure surface. */
+      /**
+       * Poll the Host while an open is copying files.
+       *
+       * `/open` is one POST that answers only at the end, so progress has to be
+       * read from a second route (`GET /progress`). The interval stops as soon
+       * as the Host reports `active: false` or the open settles, so nothing
+       * keeps polling in the background.
+       */
+      const watchProgress = React.useCallback((root, id) => {
+        let stopped = false
+        const tick = async () => {
+          if (stopped) return
+          try {
+            const payload = await request(`/progress?root=${encodeURIComponent(root)}&id=${encodeURIComponent(id)}`, undefined, 8000)
+            if (stopped) return
+            if (payload !== null && typeof payload === 'object' && payload.active === true) {
+              setProgress({ phase: payload.phase ?? '', done: payload.done ?? 0, total: payload.total ?? 0, elapsedMs: payload.elapsedMs ?? 0 })
+            } else {
+              setProgress(null)
+              stopped = true
+              return
+            }
+          } catch {
+            // A failed poll is not a failed open: keep the last known number and
+            // try again on the next tick.
+          }
+          if (!stopped) window.setTimeout(tick, 400)
+        }
+        void tick()
+        return () => { stopped = true }
+      }, [])
+
       const run = React.useCallback(
         async (label, action) => {
           setBusy(label)
@@ -1109,7 +1162,16 @@ window.__ModuleLoader__.load({
             skipMissingPlugins: skipMissingPlugins === true,
           }
           if (portChange !== undefined) payload.port = portChange.port
-          const result = await run('open', () => request('/open', payload))
+          // Start polling BEFORE the request: the copy begins inside it, and a
+          // poll that starts after the first byte would miss the early phases.
+          const stopWatching = watchProgress(payload.root, payload.id)
+          let result
+          try {
+            result = await run('open', () => request('/open', payload))
+          } finally {
+            stopWatching()
+            setProgress(null)
+          }
           if (result === undefined) return
           if (result.ok !== true) {
             if (result.stage === 'password') {
@@ -1161,6 +1223,14 @@ window.__ModuleLoader__.load({
           }
           if (result.stage === 'launched' || result.stage === 'running') {
             setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', port: result.port ?? null, password: password ?? '' })
+            // A home warning (copy-mode cost, or shared payload that vanished)
+            // must not be lost behind the launch dialog: it is the only place
+            // the user learns attachments are gone.
+            if (typeof result.homeWarn === 'string' && result.homeWarn !== '') setNotice(serverText(result.homeWarn, tRef.current))
+            // What the upgrade actually moved, said once and only when it did
+            // something: "已并入 12 个文件" is the sentence that tells a user
+            // their old sessions came across instead of leaving them to guess.
+            else if (typeof result.homeMigrated === 'string' && result.homeMigrated !== '') setNotice(result.homeMigrated)
           } else {
             setNotice(serverText(result.message ?? '', tRef.current))
             setDialog({ kind: 'launched', volume, workspace, url: result.url ?? '', port: result.port ?? null, pending: true, password: password ?? '' })
@@ -1560,6 +1630,7 @@ window.__ModuleLoader__.load({
           : null,
         error === '' ? null : h('div', { style: { color: T.error, fontSize: 12 } }, error),
         notice === '' ? null : h('div', { style: { color: T.success, fontSize: 12 } }, notice),
+        progress === null ? null : h(OpenProgress, { t, progress }),
         busy === 'state' && data === null
           ? h('div', { style: { fontSize: 12, color: T.labelTertiary } }, t('panel.scanning'))
           : volumes.length === 0
@@ -2785,6 +2856,63 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Progress window shown while a workspace open is copying files.
+     *
+     * The first open after an upgrade can move tens of thousands of files, and
+     * the panel used to show nothing but a disabled button for the whole time.
+     * This makes the work visible: the phase being copied, the file counter and
+     * a bar that only claims a percentage once the Host has reported a total.
+     *
+     * It is deliberately not a modal: the copy is already running and there is
+     * nothing to decide, so blocking the rest of the panel would only make a
+     * slow migration feel like a frozen window.
+     */
+    function OpenProgress({ t, progress }) {
+      const done = Number.isFinite(progress.done) ? progress.done : 0
+      const total = Number.isFinite(progress.total) ? progress.total : 0
+      const percent = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0
+      const phase = progress.phase === 'import'
+        ? t('panel.progressImport')
+        : progress.phase === 'profile'
+          ? t('panel.progressProfile')
+          : progress.phase === 'start' || progress.phase === ''
+            ? t('panel.progressStart')
+            : t('panel.progressCopying', { name: progress.phase })
+      const seconds = Math.max(0, Math.round((progress.elapsedMs ?? 0) / 1000))
+      return h(
+        'div',
+        {
+          style: {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '10px 12px',
+            border: `0.5px solid ${T.borderL1}`,
+            borderRadius: T.radius,
+            background: T.bgLayer2,
+            fontSize: 12,
+          },
+        },
+        h('div', { style: { color: T.labelPrimary } }, phase),
+        total > 0
+          ? h(
+              'div',
+              { style: { height: 4, borderRadius: 2, background: T.borderL1, overflow: 'hidden' } },
+              h('div', { style: { width: `${percent}%`, height: '100%', background: T.brand, transition: 'width 200ms linear' } }),
+            )
+          : null,
+        h(
+          'div',
+          { style: { color: T.labelTertiary } },
+          total > 0
+            ? t('panel.progressCount', { done, total, percent, seconds })
+            : t('panel.progressCountUnknown', { done, seconds }),
+        ),
+        h('div', { style: { color: T.labelTertiary } }, t('panel.progressHint')),
+      )
+    }
+
     /** Migrate a multi-selection of sessions between containers (0.1.3). */
     function SessionMigrateDialog({ t, volume, workspace, volumes, onClose, onDone }) {
       // A locked workspace must be verified BEFORE any session title is listed.
@@ -2904,6 +3032,8 @@ window.__ModuleLoader__.load({
       const RESTORE_PHRASE = t('panel.restorePhraseHint')
       const [max, setMax] = React.useState('5')
       const [auto, setAuto] = React.useState(false)
+      const [attach, setAttach] = React.useState(true)
+      const [autoAttach, setAutoAttach] = React.useState(false)
       const [backups, setBackups] = React.useState([])
       const [backupDir, setBackupDir] = React.useState('')
       const [destKey, setDestKey] = React.useState(volume.root + '::' + workspace.id)
@@ -2923,13 +3053,26 @@ window.__ModuleLoader__.load({
       const refresh = () => request('/backups', { roots: (volumes || []).map((v) => v.root) })
         .then((r) => setBackups(Array.isArray(r.backups) ? r.backups : [])).catch(() => {})
       React.useEffect(() => {
-        request('/settings', {}).then((r) => { setMax(String(r.maxBackups ?? 5)); setAuto(!!r.autoBackup) }).catch(() => {})
+        request('/settings', {}).then((r) => {
+          setMax(String(r.maxBackups ?? 5))
+          setAuto(!!r.autoBackup)
+          setAttach(r.backupAttachments !== false)
+          setAutoAttach(!!r.autoBackupAttachments)
+        }).catch(() => {})
         refresh()
       }, [])
       const saveSettings = async () => {
         if (busy) return
         setBusy(true); setErr(''); setMsg('')
-        try { await request('/settings', { maxBackups: Number(max) || 5, autoBackup: auto }); setMsg(t('panel.settingsSaved')) }
+        try {
+          await request('/settings', {
+            maxBackups: Number(max) || 5,
+            autoBackup: auto,
+            backupAttachments: attach,
+            autoBackupAttachments: autoAttach,
+          })
+          setMsg(t('panel.settingsSaved'))
+        }
         catch (e) { setErr(errorMessageOf(e, t)) } finally { setBusy(false) }
       }
       const makeBackup = async () => {
@@ -2963,6 +3106,17 @@ window.__ModuleLoader__.load({
           h(Button, { onClick: () => void saveSettings(), disabled: busy }, t('panel.saveSettings')),
           h(Button, { onClick: () => void makeBackup(), disabled: busy }, t('panel.backupNow')),
         ),
+        h('div', { style: { display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 } },
+          h('label', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', { type: 'checkbox', checked: attach, onChange: (e) => setAttach(e.target.checked) }),
+            t('panel.backupAttachments'),
+          ),
+          h('label', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', { type: 'checkbox', checked: autoAttach, onChange: (e) => setAutoAttach(e.target.checked) }),
+            t('panel.autoBackupAttachments'),
+          ),
+        ),
+        h('div', { style: { fontSize: 11, color: T.labelTertiary } }, t('panel.backupAttachHint')),
         workspace.passwordProtected === true
           ? h(Field, { label: t('panel.workspacePassword') }, h(PasswordField, { t, value: backupPassword, onChange: setBackupPassword, placeholder: t('panel.workspacePasswordPlaceholder') }))
           : null,
@@ -2970,7 +3124,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { maxHeight: 150, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 3 } },
           backups.length === 0 ? h('div', { style: { fontSize: 12, color: T.labelTertiary } }, t('panel.backupEmpty')) : null,
           backups.map((b) => h(Button, { key: b.dir, kind: backupDir === b.dir ? 'primary' : 'default', onClick: () => setBackupDir(b.dir) },
-            (b.name || b.workspaceId) + ' · ' + kindLabel(b.kind) + ' · ' + new Date(b.createdAt).toLocaleString() + ' · ' + (b.files ?? 0) + (b.zip === true ? ' · ZIP' : ''))),
+            (b.name || b.workspaceId) + ' · ' + kindLabel(b.kind) + ' · ' + new Date(b.createdAt).toLocaleString() + ' · ' + (b.files ?? 0) + (b.zip === true ? ' · ZIP' : '') + (b.attachments?.mode === 'full' ? ' · ' + t('panel.backupHasAttach') : ''))),
         ),
         h('div', { style: { fontSize: 12, color: T.labelSecondary } }, t('panel.restoreTo')),
         h('div', { style: { maxHeight: 90, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 3 } },

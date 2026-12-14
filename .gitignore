@@ -1,0 +1,15 @@
+# Local scratch / test sandboxes (never part of a release)
+_scratch/
+_pwtest/
+_bak-*/
+.bak-*/*
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+*.log
+
+# In-repo safety copies — keep them on disk, never in history
+*.bak-0.1.*
+*.bak-fix*
+*.bak-*

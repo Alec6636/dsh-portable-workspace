@@ -11,6 +11,7 @@ docs/images/06-便携实例-插件市场.png
 docs/images/07-展示-主面板.png
 docs/images/08-展示-迁移会话.png
 docs/images/09-展示-便携实例.png
+docs/images/10-展示-打开工作区后的浏览器界面.png
 docs/移动工作区-图文教程.html
 icon.svg
 index.js
@@ -19,6 +20,7 @@ lib/compatibility.js
 lib/constants.js
 lib/credentials.js
 lib/fsx.js
+lib/home.js
 lib/launcher.js
 lib/names.js
 lib/process.js
@@ -30,8 +32,14 @@ locale/en.json
 locale/zh.json
 package.json
 screenshots.json
+scripts/audit-root.mjs
+scripts/find-model-service.mjs
 scripts/launch-test.mjs
+scripts/probe-shared-services.mjs
 scripts/set-plugins.mjs
 scripts/smoke.mjs
+scripts/verify-0117.mjs
+scripts/verify-attach-0118.mjs
+scripts/verify-attach-copy.mjs
+scripts/verify-attach-scale.mjs
 scripts/verify2.mjs
-docs/images/10-展示-打开工作区后的浏览器界面.png

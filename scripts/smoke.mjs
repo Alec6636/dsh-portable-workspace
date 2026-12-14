@@ -7,7 +7,7 @@
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { ensurePortableRoot, createWorkspace, listWorkspaces, readWorkspace, updateWorkspace, verifyPassword, workspacePaths, writeLaunchPatch, layoutOf, readLogTail } from '../lib/workspace.js'
+import { ensurePortableRoot, createWorkspace, listWorkspaces, readWorkspace, updateWorkspace, verifyPassword, workspacePaths, writeLaunchPatch, readLogTail } from '../lib/workspace.js'
 import { findPortableRoots, readMarker } from '../lib/volumes.js'
 import { resolveInstallation } from '../lib/launcher.js'
 import { asarPackagesIn, asarHas } from '../lib/asar.js'
@@ -63,11 +63,10 @@ console.log('--- patch ---')
 console.log(patchText.trim())
 console.log('-------------')
 
-// 7. profile scaffold
-const layout = layoutOf(root)
-const profile = await ensurePortableProfile(layout)
+// 7. profile scaffold (per workspace since 0.1.17)
+const profile = await ensurePortableProfile(plain.paths)
 line('profile created', profile.created)
-line('profile bundles', (await readProfile(layout.profileDir)).bundles)
+line('profile bundles', (await readProfile(plain.paths.profileDir)).bundles)
 
 // 8. installation + inventory
 const installation = await resolveInstallation()
@@ -80,7 +79,7 @@ if (installation !== undefined) {
   const packages = await asarPackagesIn(installation.asar, 'dsh/node_modules/@deepseek-ai')
   line('@deepseek-ai packages', packages.length)
   line('sample', packages.slice(0, 6))
-  const installed = await installedPackages({ profileDir: layout.profileDir, installation })
+  const installed = await installedPackages({ profileDir: plain.paths.profileDir, installation })
   line('installed map size', installed.packages.size)
   const check = await checkPlugins(
     [
@@ -88,7 +87,7 @@ if (installation !== undefined) {
       { name: 'dsh-better-sidebar', version: '^0.28.2' },
       { name: 'no-such-package-xyz', optional: true },
     ],
-    { profileDir: layout.profileDir, installation },
+    { profileDir: plain.paths.profileDir, installation },
   )
   line('check items', check.items.map((item) => `${item.name}=${item.present ? item.source : 'missing'}${item.optional ? '(opt)' : ''}`))
   line('missing required', check.missing.length)
