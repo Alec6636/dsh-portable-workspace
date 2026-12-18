@@ -125,11 +125,37 @@
     "runningInstances": "{count} portable instance(s) currently running: {names}",
     "portSame": "Same as the saved port — nothing changed.",
     "fixedPortHint": "Ports 1024-65535; leave it empty to auto-assign a random port each time.",
-    "fixedPortPlaceholder": "e.g. 51234"
+    "fixedPortPlaceholder": "e.g. 51234",
+    "healthBadge": "Dependencies need repair",
+    "profileHealthTitle": "Workspace dependencies need repair",
+    "profileHealthBody": "The dependency directory is incomplete, so launching was stopped. Sessions, projects and settings are untouched.",
+    "profileHealthErrors": "Detected problems",
+    "profileHealthRepair": "Repair dependencies",
+    "profileHealthRepairing": "Rebuilding dependencies…",
+    "profileHealthWarning": "Repair reinstalls plugin dependencies on this drive and first stops this workspace's portable instance. Sessions, projects and settings are not deleted.",
+    "profileHealthUnrepairable": "This problem cannot be repaired automatically. Review the diagnostics first.",
+    "profileHealthDone": "Dependencies are repaired and verified. Reopening…",
+    "profileHealthFailed": "Repair did not finish. Existing data was kept; check the log or retry."
   },
   "error": {
     "network": "Cannot reach the DSH host. Check the page connection and try again.",
     "http": "Request failed (HTTP {status}).",
     "unknown": "Something went wrong. Please try again."
+  },
+  "health": {
+    "missing-node-modules": "node_modules is missing while dependencies are still declared.",
+    "broken-node-modules-link": "The node_modules link points to a missing target.",
+    "invalid-node-modules": "node_modules is not a directory or valid link.",
+    "unreadable-node-modules": "node_modules cannot be read.",
+    "missing-dependency": "A declared dependency package is not installed in node_modules.",
+    "corrupt-dependency": "A dependency directory or its package.json is damaged.",
+    "missing-bundle": "An enabled plugin package is not installed.",
+    "corrupt-bundle": "An enabled plugin package is incomplete.",
+    "bundle-manifest-missing": "An enabled package does not declare dsh.bundle.",
+    "interrupted-repair": "A previous dependency install or repair was interrupted, leaving a half-written tree.",
+    "manifest-invalid": "The profile package.json is malformed and cannot be repaired automatically.",
+    "manifest-unreadable": "The profile package.json cannot be read and cannot be repaired automatically.",
+    "manifest-bundles-invalid": "The enabled-plugin list is malformed and cannot be repaired automatically.",
+    "profile-dir-missing": "The workspace profile directory was not found."
   }
 }

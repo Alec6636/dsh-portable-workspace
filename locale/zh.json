@@ -125,11 +125,37 @@
     "runningInstances": "当前有 {count} 个便携实例在运行中：{names}",
     "portSame": "与旧端口一致，未作变更。",
     "fixedPortHint": "端口范围 1024–65535，留空则每次随机分配。",
-    "fixedPortPlaceholder": "例如 51234"
+    "fixedPortPlaceholder": "例如 51234",
+    "healthBadge": "依赖需修复",
+    "profileHealthTitle": "工作区依赖需要修复",
+    "profileHealthBody": "检测到依赖目录不完整，已阻止启动；会话、工程和设置不受影响。",
+    "profileHealthErrors": "检测到的问题",
+    "profileHealthRepair": "一键修复依赖",
+    "profileHealthRepairing": "正在重建依赖…",
+    "profileHealthWarning": "修复会把插件依赖重新安装到移动盘，并先关闭这个工作区的便携实例；不会删除会话、工程或设置。",
+    "profileHealthUnrepairable": "当前问题无法自动修复，请先查看诊断信息。",
+    "profileHealthDone": "依赖已修复并通过完整性检查，正在重新打开…",
+    "profileHealthFailed": "修复未完成，已保留原有数据；请查看日志或重试。"
   },
   "error": {
     "network": "无法连接 DSH 主机，请确认页面与主机的连接正常后重试。",
     "http": "请求失败（HTTP {status}）。",
     "unknown": "发生未知错误，请重试。"
+  },
+  "health": {
+    "missing-node-modules": "node_modules 目录缺失，但清单仍声明了依赖。",
+    "broken-node-modules-link": "node_modules 链接指向的目标不存在。",
+    "invalid-node-modules": "node_modules 不是目录或有效链接。",
+    "unreadable-node-modules": "无法读取 node_modules。",
+    "missing-dependency": "有依赖包没有安装到 node_modules。",
+    "corrupt-dependency": "有依赖包的目录或 package.json 损坏。",
+    "missing-bundle": "已启用的插件包没有安装。",
+    "corrupt-bundle": "已启用的插件包文件不完整。",
+    "bundle-manifest-missing": "已启用的包没有声明 dsh.bundle。",
+    "interrupted-repair": "上一次依赖安装或修复中断，留下了半完成的目录。",
+    "manifest-invalid": "profile 的 package.json 格式损坏，无法自动修复。",
+    "manifest-unreadable": "无法读取 profile 的 package.json，无法自动修复。",
+    "manifest-bundles-invalid": "已启用插件清单格式损坏，无法自动修复。",
+    "profile-dir-missing": "找不到工作区的 profile 目录。"
   }
 }

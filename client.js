@@ -66,6 +66,30 @@ window.__ModuleLoader__.load({
       'panel.installOptional': '连可选插件一起装',
       'panel.skip': '跳过，直接打开',
       'panel.installing': '正在安装…',
+      'panel.healthBadge': '依赖需修复',
+      'panel.profileHealthTitle': '工作区依赖需要修复',
+      'panel.profileHealthBody': '检测到依赖目录不完整，已阻止启动；会话、工程和设置不受影响。',
+      'panel.profileHealthErrors': '检测到的问题',
+      'panel.profileHealthRepair': '一键修复依赖',
+      'panel.profileHealthRepairing': '正在重建依赖…',
+      'panel.profileHealthWarning': '修复会把插件依赖重新安装到移动盘，并先关闭这个工作区的便携实例；不会删除会话、工程或设置。',
+      'panel.profileHealthUnrepairable': '当前问题无法自动修复，请先查看诊断信息。',
+      'panel.profileHealthDone': '依赖已修复并通过完整性检查，正在重新打开…',
+      'panel.profileHealthFailed': '修复未完成，已保留原有数据；请查看日志或重试。',
+      'health.missing-node-modules': 'node_modules 目录缺失，但清单仍声明了依赖。',
+      'health.broken-node-modules-link': 'node_modules 链接指向的目标不存在。',
+      'health.invalid-node-modules': 'node_modules 不是目录或有效链接。',
+      'health.unreadable-node-modules': '无法读取 node_modules。',
+      'health.missing-dependency': '有依赖包没有安装到 node_modules。',
+      'health.corrupt-dependency': '有依赖包的目录或 package.json 损坏。',
+      'health.missing-bundle': '已启用的插件包没有安装。',
+      'health.corrupt-bundle': '已启用的插件包文件不完整。',
+      'health.bundle-manifest-missing': '已启用的包没有声明 dsh.bundle。',
+      'health.interrupted-repair': '上一次依赖安装或修复中断，留下了半完成的目录。',
+      'health.manifest-invalid': 'profile 的 package.json 格式损坏，无法自动修复。',
+      'health.manifest-unreadable': '无法读取 profile 的 package.json，无法自动修复。',
+      'health.manifest-bundles-invalid': '已启用插件清单格式损坏，无法自动修复。',
+      'health.profile-dir-missing': '找不到工作区的 profile 目录。',
       'panel.running': '运行中',
       'panel.stopped': '未运行',
       'panel.offline': '脱机',
@@ -269,6 +293,30 @@ window.__ModuleLoader__.load({
       'panel.installOptional': 'Install optional ones too',
       'panel.skip': 'Skip, open anyway',
       'panel.installing': 'Installing…',
+      'panel.healthBadge': 'Dependencies need repair',
+      'panel.profileHealthTitle': 'Workspace dependencies need repair',
+      'panel.profileHealthBody': 'The dependency directory is incomplete, so launching was stopped. Sessions, projects and settings are untouched.',
+      'panel.profileHealthErrors': 'Detected problems',
+      'panel.profileHealthRepair': 'Repair dependencies',
+      'panel.profileHealthRepairing': 'Rebuilding dependencies…',
+      'panel.profileHealthWarning': 'Repair reinstalls plugin dependencies on this drive and first stops this workspace\'s portable instance. Sessions, projects and settings are not deleted.',
+      'panel.profileHealthUnrepairable': 'This problem cannot be repaired automatically. Review the diagnostics first.',
+      'panel.profileHealthDone': 'Dependencies are repaired and verified. Reopening…',
+      'panel.profileHealthFailed': 'Repair did not finish. Existing data was kept; check the log or retry.',
+      'health.missing-node-modules': 'node_modules is missing while dependencies are still declared.',
+      'health.broken-node-modules-link': 'The node_modules link points to a missing target.',
+      'health.invalid-node-modules': 'node_modules is not a directory or valid link.',
+      'health.unreadable-node-modules': 'node_modules cannot be read.',
+      'health.missing-dependency': 'A declared dependency package is not installed in node_modules.',
+      'health.corrupt-dependency': 'A dependency directory or its package.json is damaged.',
+      'health.missing-bundle': 'An enabled plugin package is not installed.',
+      'health.corrupt-bundle': 'An enabled plugin package is incomplete.',
+      'health.bundle-manifest-missing': 'An enabled package does not declare dsh.bundle.',
+      'health.interrupted-repair': 'A previous dependency install or repair was interrupted, leaving a half-written tree.',
+      'health.manifest-invalid': 'The profile package.json is malformed and cannot be repaired automatically.',
+      'health.manifest-unreadable': 'The profile package.json cannot be read and cannot be repaired automatically.',
+      'health.manifest-bundles-invalid': 'The enabled-plugin list is malformed and cannot be repaired automatically.',
+      'health.profile-dir-missing': 'The workspace profile directory was not found.',
       'panel.running': 'Running',
       'panel.stopped': 'Stopped',
       'panel.offline': 'Offline',
@@ -588,6 +636,10 @@ window.__ModuleLoader__.load({
       ['还缺少必需的插件，请先安装。', 'Required plugins are missing. Install them first.'],
       ['有插件与本机 DSH 版本不兼容，请查看处理方案。', 'Some plugins are incompatible with the local DSH version. See the suggestions.'],
       ['有可选插件未安装。', 'Some optional plugins are not installed.'],
+      ['工作区依赖目录不完整，修复后才能打开。原始数据不会删除。', 'The workspace dependency directory is incomplete and must be repaired before opening. Your original data is preserved.'],
+      ['工作区依赖目录异常，且无法自动修复；请查看诊断信息。', 'The workspace dependency directory is damaged and cannot be repaired automatically. Review the diagnostics.'],
+      ['工作区依赖树检查通过，无需修复。', 'The workspace dependency tree passed inspection; no repair is needed.'],
+      ['工作区依赖树已重建并通过完整性检查；会话和工程文件未改动，可以重新打开。', 'The workspace dependency tree was rebuilt and verified. Sessions and project files were not changed; you can reopen it.'],
       ['便携实例已启动，还在等待它就绪。', 'The portable instance has started; waiting for it to become ready.'],
       // ---- request parsing / dispatch ----
       ['请求体过大', 'Request body too large'],
@@ -1190,6 +1242,17 @@ window.__ModuleLoader__.load({
               })
               return
             }
+            if (result.stage === 'profile-damaged') {
+              setDialog({
+                kind: 'profileHealth',
+                volume,
+                workspace,
+                password: password ?? '',
+                health: result.health,
+                message: result.message ?? '',
+              })
+              return
+            }
             if (result.stage === 'port-busy' || result.stage === 'port-invalid') {
               // The port box keeps its own error line: report the reason back to
               // it instead of painting the panel-level error strip behind the
@@ -1497,6 +1560,9 @@ window.__ModuleLoader__.load({
                       workspace.running
                         ? h(Badge, { tone: 'success' }, t('panel.running'))
                         : h(Badge, { tone: 'neutral' }, t('panel.stopped')),
+                      workspace.health?.ok === false
+                        ? h(Badge, { tone: 'error' }, t('panel.healthBadge'))
+                        : null,
                       workspace.passwordProtected
                         ? h(Badge, { tone: 'warn' }, t('panel.locked'))
                         : h(Badge, { tone: 'neutral' }, t('panel.unlocked')),
@@ -1768,6 +1834,23 @@ window.__ModuleLoader__.load({
                     setDialog(null)
                     setNotice(t('panel.declaredRemoved'))
                     await load(false)
+                  },
+                })
+            : dialog.kind === 'profileHealth'
+              ? h(ProfileHealthDialog, {
+                  t,
+                  workspace: dialog.workspace,
+                  root: dialog.volume.root,
+                  health: dialog.health,
+                  message: dialog.message,
+                  initialPassword: dialog.password ?? '',
+                  onClose: () => setDialog(null),
+                  onRepaired: async () => {
+                    const current = dialog
+                    setDialog(null)
+                    setNotice(t('panel.profileHealthDone'))
+                    await load(false)
+                    await openWorkspace(current.volume, current.workspace, current.password ?? '')
                   },
                 })
             : dialog.kind === 'plugins'
@@ -2166,6 +2249,74 @@ window.__ModuleLoader__.load({
                 ),
               ),
             ),
+      )
+    }
+
+    /** Health gate before launch: show what is broken and rebuild transactionally. */
+    function ProfileHealthDialog({ t, root, workspace, health, message, initialPassword, onClose, onRepaired }) {
+      const [password, setPassword] = React.useState(initialPassword ?? '')
+      const [working, setWorking] = React.useState(false)
+      const [err, setErr] = React.useState('')
+      const errors = Array.isArray(health?.errors) ? health.errors : []
+      const repairable = health?.repairable === true
+      const repair = async () => {
+        if (working || !repairable) return
+        setWorking(true)
+        setErr('')
+        try {
+          const result = await request('/repair', {
+            root,
+            id: workspace.id,
+            password,
+          })
+          if (result !== undefined && result !== null && result.ok === true) {
+            await onRepaired()
+            return
+          }
+          setErr(serverText(String(result?.output ?? '').split('\n').filter(Boolean).slice(-1)[0] ?? '', t) || t('panel.profileHealthFailed'))
+        } catch (failure) {
+          setErr(errorMessageOf(failure, t))
+        } finally {
+          setWorking(false)
+        }
+      }
+      return h(
+        Modal,
+        {
+          title: `${t('panel.profileHealthTitle')} · ${workspace.name}`,
+          onClose: working ? () => {} : onClose,
+          width: 520,
+          footer: [
+            h(Button, { key: 'cancel', onClick: onClose, disabled: working }, t('panel.cancel')),
+            repairable
+              ? h(Button, { key: 'repair', kind: 'primary', onClick: () => void repair(), disabled: working }, working ? t('panel.profileHealthRepairing') : t('panel.profileHealthRepair'))
+              : null,
+          ],
+        },
+        h('div', { style: { fontSize: 12, color: T.labelSecondary, lineHeight: '20px' } }, serverText(message ?? '', t) || t('panel.profileHealthBody')),
+        h('div', { style: { fontSize: 12, fontWeight: 600, color: T.labelPrimary } }, t('panel.profileHealthErrors')),
+        h(
+          'ul',
+          { style: { margin: 0, paddingLeft: 18, maxHeight: 220, overflow: 'auto', fontSize: 12, color: T.error, lineHeight: '20px' } },
+          errors.map((item, index) => {
+            const key = `health.${item.code}`
+            const label = t(key)
+            const text = label !== key ? label : serverText(item.message ?? '', t)
+            return h('li', { key: `${item.code}:${item.name ?? index}` }, text)
+          }),
+        ),
+        repairable
+          ? h('div', { style: { fontSize: 12, color: T.labelSecondary, lineHeight: '20px' } }, t('panel.profileHealthWarning'))
+          : h('div', { style: { fontSize: 12, color: T.warn, lineHeight: '20px' } }, t('panel.profileHealthUnrepairable')),
+        repairable && workspace.passwordProtected === true
+          ? h(Field, { label: t('panel.workspacePassword') }, h(PasswordField, {
+              t,
+              value: password,
+              onChange: setPassword,
+              placeholder: t('panel.workspacePasswordPlaceholder'),
+            }))
+          : null,
+        err === '' ? null : h('div', { style: { fontSize: 12, color: T.error, wordBreak: 'break-word' } }, err),
       )
     }
 

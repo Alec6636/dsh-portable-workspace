@@ -38,6 +38,8 @@ scripts/launch-test.mjs
 scripts/probe-shared-services.mjs
 scripts/set-plugins.mjs
 scripts/smoke.mjs
+scripts/test-profile-api.mjs
+scripts/test-profile-health.mjs
 scripts/verify-0117.mjs
 scripts/verify-attach-0118.mjs
 scripts/verify-attach-copy.mjs

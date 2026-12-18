@@ -41,10 +41,12 @@ import {
   dshVersionOf,
   ensurePortableProfile,
   installPlugins,
+  inspectProfileHealth,
   installedPackages,
   normalizePluginEntry,
   profileExists,
-  runPnpm,
+  repairProfile,
+  runPnpmTransaction,
   snapshotPlugins,
 } from './lib/profile.js'
 import {
@@ -748,6 +750,10 @@ async function collectState(ctx, settings) {
       await expireUnlockIfStale(entry.root, item.manifest.id)
       const running = runtime?.url !== undefined ? await probeUrl(runtime.url).catch(() => false) : false
       if (running) rebindUnlock(entry.root, item.manifest.id, runtime.url)
+      // Read-only startup health probe. It never writes: a broken or
+      // half-written dependency tree is reported instead of being launched,
+      // and `.modules.yaml` absence alone stays a warning.
+      const health = await inspectProfileHealth(item.paths.profileDir).catch(() => undefined)
       items.push({
         id: item.manifest.id,
         name: item.manifest.name,
@@ -761,6 +767,14 @@ async function collectState(ctx, settings) {
         port: item.manifest.port ?? null,
         hasRecovery: item.manifest.recovery != null,
         plugins: item.manifest.plugins ?? [],
+        health: health === undefined ? undefined : {
+          ok: health.ok,
+          status: health.status,
+          repairable: health.repairable,
+          counts: health.counts,
+          errors: health.errors,
+          warnings: health.warnings,
+        },
         origin: item.manifest.origin,
         reachable,
         offlineReason: reachable ? '' : reason,
@@ -946,6 +960,28 @@ async function prepareOpen(ctx, settings, { root, id, password, progress }) {
   const profile = await ensurePortableProfile(paths)
   result.profileReady = true
   result.profileCreated = profile.created
+
+  // Inspect the actual dependency tree and declared bundle rows before any
+  // child process can load it. A missing install manifest or half-written
+  // tree must stop the launch here, while the portable instance is stopped,
+  // so one-click repair can rebuild it transactionally.
+  const health = await inspectProfileHealth(paths.profileDir)
+  result.health = {
+    ok: health.ok,
+    status: health.status,
+    repairable: health.repairable,
+    counts: health.counts,
+    errors: health.errors,
+    warnings: health.warnings,
+  }
+  if (health.errors.length > 0) {
+    result.ok = false
+    result.stage = 'profile-damaged'
+    result.message = health.repairable
+      ? '工作区依赖目录不完整，修复后才能打开。原始数据不会删除。'
+      : '工作区依赖目录异常，且无法自动修复；请查看诊断信息。'
+    return result
+  }
 
   const declared = manifest.plugins ?? []
   const check = await checkPlugins(declared, {
@@ -1545,6 +1581,48 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       return { handled: true }
     }
 
+    case '/repair': {
+      const root = requireField(body, 'root')
+      const id = requireField(body, 'id')
+      const found = await readWorkspace(root, id)
+      if (found === undefined) {
+        const error = new Error(`找不到工作区：${id}`)
+        error.code = 'not-found'
+        throw error
+      }
+      guardPassword(found.manifest, body.password, root, id)
+      const installation = await resolveInstallation(settings.installationRoot)
+      if (installation === undefined) {
+        const error = new Error('没有找到本机的 DeepSeek Harness 安装目录。')
+        error.code = 'unavailable'
+        throw error
+      }
+      await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
+      await ensurePortableProfile(found.paths)
+      // Never rebuild node_modules under a live portable instance. Only the
+      // running processes of this workspace are stopped; its files are kept.
+      const stopped = await stopWorkspaceInstances(found.paths).catch(() => 0)
+      const result = await repairProfile(installation, found.paths.profileDir, {
+        logPath: join(found.paths.logsDir, 'plugins.log'),
+      })
+      await appendLog(
+        join(found.paths.logsDir, 'plugins.log'),
+        `repair ok=${result.ok === true} code=${result.code} verified=${result.verified === true} rolledBack=${result.rolledBack === true} stopped=${stopped}`,
+      ).catch(() => undefined)
+      const health = result.health ?? await inspectProfileHealth(found.paths.profileDir).catch(() => undefined)
+      sendJson(res, 200, {
+        ok: result.ok === true,
+        code: result.code,
+        unchanged: result.unchanged === true,
+        verified: result.verified === true,
+        rolledBack: result.rolledBack === true,
+        stopped,
+        health,
+        output: (result.output ?? '').slice(-4000),
+      })
+      return { handled: true }
+    }
+
     case '/install': {
       const root = requireField(body, 'root')
       const id = requireField(body, 'id')
@@ -1573,6 +1651,10 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
       const conflicts = compat
         .filter((item) => item.status === 'incompatible')
         .map((item) => ({ name: item.name, reasons: item.reasons, advice: item.advice, optional: declared.find((d) => d.name === item.name)?.optional === true }))
+      // A plugin mutation must never run while the workspace instance has
+      // the old dependency tree loaded. Stop it first; the panel then
+      // installs into a complete tree and reopens it.
+      const stopped = await stopWorkspaceInstances(found.paths).catch(() => 0)
       const result = await installPlugins(declared, {
         profileDir: found.paths.profileDir,
         installation,
@@ -1591,6 +1673,10 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         skipped: result.skipped,
         failed: result.failed,
         conflicts,
+        stopped,
+        verified: result.verified,
+        rolledBack: result.rolledBack,
+        health: result.health,
         output: result.output.slice(-4000),
       })
       return { handled: true }
@@ -1627,33 +1713,43 @@ export async function dispatch(ctx, settings, connection, req, res, opts = {}) {
         dshVersion: await dshVersionOf(installation).catch(() => undefined),
       })
       const hints = [...resolved.hints]
-      const result = await runPnpm(installation, found.paths.profileDir, ['add', resolved.spec], {
+      const stopped = await stopWorkspaceInstances(found.paths).catch(() => 0)
+      let name = ''
+      let activated = []
+      // pnpm add and bundle activation belong to one transaction. The old tree
+      // is set aside before pnpm touches node_modules, so a failure leaves the
+      // previous working tree and package files in place.
+      const result = await runPnpmTransaction(installation, found.paths.profileDir, ['add', resolved.spec], {
         logPath: join(found.paths.logsDir, 'plugins.log'),
+        afterInstall: async ({ profileDir }) => {
+          name = resolved.name
+          // pnpm add only writes dependencies; the loader activates a plugin
+          // via dsh.profile.bundles. Without this it is installed but never
+          // mounted. A throw here rolls the whole install back.
+          activated = await activateBundles(profileDir, [name])
+        },
       })
       const notFound = /404|not found/i.test(result.output)
       if (notFound) hints.push(notFoundHint(result.output))
-      let name = ''
-      let activated = []
-      if (result.code === 0) {
+      if (result.ok === true && name !== '') {
         const declared = Array.isArray(found.manifest.plugins) ? [...found.manifest.plugins] : []
-        name = resolved.name
         if (!declared.some((entry) => entry.name === name)) {
           declared.push({ name, version: '', optional: body.optional === true })
           await updateWorkspace(root, id, { plugins: declared }).catch(() => undefined)
         }
-        // pnpm add only writes dependencies; the loader activates a plugin via
-        // dsh.profile.bundles. Without this the plugin is installed but never
-        // mounted (the exact failure behind "market not visible").
-        activated = await activateBundles(found.paths.profileDir, [name]).catch(() => [])
       }
       sendJson(res, 200, {
-        ok: result.code === 0,
+        ok: result.ok === true,
         code: result.code,
         name,
         spec: resolved.spec,
         original: resolved.original,
         activated,
         hints,
+        stopped,
+        verified: result.verified,
+        rolledBack: result.rolledBack,
+        health: result.health,
         output: (result.output + (hints.length > 0 ? `\n${hints.join('\n')}` : '')).slice(-4000),
       })
       return { handled: true }
@@ -2229,7 +2325,7 @@ const TOOL_DESCRIPTION = [
   'Use action "list" to see every reachable volume, its workspaces and whether one is already running.',
   'Use action "create" with a volume root and a name to make a workspace (an optional password protects it).',
   'Use action "open" with the workspace id to verify its password, scaffold the portable profile, check the plugin inventory and launch it.',
-  'Use action "status" for one workspace, "install" to install its missing plugins, "migrate" to move it to another volume.',
+  'Use action "status" for one workspace, "install" to install its missing plugins, "repair" to rebuild an unhealthy dependency tree while preserving data, "migrate" to move it to another volume.',
   'Use action "stop-all" to stop every detached portable instance before upgrading DeepSeek Harness: they hold DeepSeek Harness.exe / app.asar locked. Also fully quit the main app before upgrading.',
 ]
 
@@ -2238,7 +2334,7 @@ const TOOL_PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['list', 'create', 'open', 'status', 'install', 'migrate', 'stop-all'],
+      enum: ['list', 'create', 'open', 'status', 'install', 'repair', 'migrate', 'stop-all'],
     },
     root: { type: 'string', description: 'Portable root, e.g. H:\\Portable-DSH.' },
     id: { type: 'string', description: 'Workspace id.' },
@@ -2269,7 +2365,8 @@ function describeState(state) {
         workspace.passwordProtected ? '带密码' : '无密码',
         workspace.running ? `运行中 ${workspace.url}` : '未运行',
         workspace.reachable ? '在线' : `离线：${workspace.offlineReason}`,
-      ]
+        workspace.health?.ok === false ? `依赖异常：${workspace.health.errors.map((item) => item.message).join('；')}` : '',
+      ].filter((item) => item !== '')
       lines.push(`  - ${workspace.name} [${workspace.id}] ${flags.join(' / ')}`)
     }
   }
@@ -2345,6 +2442,7 @@ function registerTool(ctx, settings) {
           if (installation === undefined) return '没有找到本机的 DeepSeek Harness 安装目录。'
           await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
           await ensurePortableProfile(found.paths)
+          await stopWorkspaceInstances(found.paths).catch(() => 0)
           const result = await installPlugins(found.manifest.plugins ?? [], {
             profileDir: found.paths.profileDir,
             installation,
@@ -2353,6 +2451,27 @@ function registerTool(ctx, settings) {
           })
           if (result.code === 0) return `已安装：${result.installed.join(', ') || '（无需安装）'}`
           return `安装失败（code ${result.code}）：${result.output.slice(-1200)}`
+        }
+        if (action === 'repair') {
+          const root = String(args?.root ?? '').trim()
+          const id = String(args?.id ?? '').trim()
+          if (root === '' || id === '') return '需要提供 root 与 id。'
+          const found = await readWorkspace(root, id)
+          if (found === undefined) return `找不到工作区：${id}`
+          const installation = await resolveInstallation(settings.installationRoot)
+          if (installation === undefined) return '没有找到本机的 DeepSeek Harness 安装目录。'
+          await ensureWorkspaceHome(root, found.paths).catch(() => undefined)
+          await ensurePortableProfile(found.paths)
+          await stopWorkspaceInstances(found.paths).catch(() => 0)
+          const result = await repairProfile(installation, found.paths.profileDir, {
+            logPath: join(found.paths.logsDir, 'plugins.log'),
+          })
+          if (result.ok === true) {
+            return result.unchanged === true
+              ? '工作区依赖树检查通过，无需修复。'
+              : '工作区依赖树已重建并通过完整性检查；会话和工程文件未改动，可以重新打开。'
+          }
+          return `修复失败：${String(result.output ?? '').slice(-1200) || '依赖树仍未通过完整性检查。'}`
         }
         if (action === 'migrate') {
           const root = String(args?.root ?? '').trim()
